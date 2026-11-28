@@ -150,7 +150,7 @@ export default function BundledUpcomingShipments({
 
   // Enriched Cargos
   const enrichedCargos = useMemo(() => {
-    const allCargos = reconcileCargosWithRequests(cargos, requests);
+    const allCargos = reconcileCargosWithRequests(cargos, requests, vendors);
     return (allCargos || [])
       .filter(cargo => {
         const allItems = (requests || []).filter(r => isCargoMatch(r.cargoId, cargo) && r.status !== "Cancelled");
@@ -190,7 +190,7 @@ export default function BundledUpcomingShipments({
           carrierName
         };
       });
-  }, [cargos, requests, cargoItemsMap, vendorMap, carrierMap, statusFilter, targetCargoId]);
+  }, [cargos, requests, cargoItemsMap, vendorMap, carrierMap, statusFilter, targetCargoId, vendors]);
 
   // Metrics Bar - In-Transit Goods Only
   const stats = useMemo(() => {

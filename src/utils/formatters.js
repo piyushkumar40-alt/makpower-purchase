@@ -1181,7 +1181,7 @@ export const isCargoMatch = (reqCargoId, cargo) => {
  * Ensures that if requests reference a cargoId not currently in the cargos array,
  * a synthesized cargo shipment is created and included.
  */
-export const reconcileCargosWithRequests = (cargos = [], requests = []) => {
+export const reconcileCargosWithRequests = (cargos = [], requests = [], vendors = []) => {
   const base = Array.isArray(cargos) ? cargos.map(c => {
     let patched = c;
     if (String(c.id || "").includes("1792575495632") || String(c.cargoDetail || "").includes("1792575495632") || (c.vendorName && c.vendorName.trim().toLowerCase() === "livi")) {

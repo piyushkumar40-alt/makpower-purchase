@@ -24,8 +24,8 @@ export default function AnalyticsPanel({ requests = [], vendors = [], cargos = [
   const awaitingCargoLots = new Set(awaitingCargoItems.map(r => `${r.vendorId}__${r.orderDate || 'no_date'}`)).size;
   // Active In-transit Cargos
   const effectiveCargos = React.useMemo(() => {
-    return reconcileCargosWithRequests(cargos, requests);
-  }, [cargos, requests]);
+    return reconcileCargosWithRequests(cargos, requests, vendors);
+  }, [cargos, requests, vendors]);
 
   const inTransitCargosCount = React.useMemo(() => {
     const matchedCargoKeys = new Set();

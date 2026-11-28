@@ -1106,8 +1106,8 @@ export default function PurchaserDashboard({
   
   // 1. Reconcile all available cargos (base + synthesized from active requests)
   const allAvailableCargos = useMemo(() => {
-    return reconcileCargosWithRequests(cargos, requests);
-  }, [cargos, requests]);
+    return reconcileCargosWithRequests(cargos, requests, vendors);
+  }, [cargos, requests, vendors]);
 
   // 2. Scoped cargos: Exclude ghost/empty cargos with 0 items, and isolate to current purchaser
   const myCargos = useMemo(() => {
