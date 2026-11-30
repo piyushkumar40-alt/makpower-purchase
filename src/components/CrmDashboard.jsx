@@ -44,6 +44,14 @@ export const getCatalogFgCategories = (items = []) => {
   return Array.from(cats).sort();
 };
 
+export const normalizeFgCategoryHelper = (cat, items = []) => {
+  if (!cat) return "";
+  const clean = cleanCategoryName(cat);
+  const fgCats = getCatalogFgCategories(items);
+  const matched = fgCats.find(c => c.toLowerCase() === clean.toLowerCase());
+  return matched || "";
+};
+
 // Helper to map item model or item ID to its exact catalog category for FG items only
 export const resolveItemFgCategory = (itemNameOrModel, itemId = "", items = [], rawCat = "") => {
   const cleanId = String(itemId || "").trim().toLowerCase().replace(/^#+/, "");
@@ -884,13 +892,7 @@ export default function CrmDashboard({
     return new Set(getCatalogFgCategories(items));
   }, [items]);
 
-  const normalizeFgCategory = (cat) => {
-    if (!cat) return "";
-    const clean = cleanCategoryName(cat);
-    const fgCats = getCatalogFgCategories(items);
-    const matched = fgCats.find(c => c.toLowerCase() === clean.toLowerCase());
-    return matched || "";
-  };
+  const normalizeFgCategory = (cat) => normalizeFgCategoryHelper(cat, items);
 
   const isFgCategory = (cat) => {
     if (!cat) return false;
@@ -916,7 +918,7 @@ export default function CrmDashboard({
         rawCat = foundItem?.category || "";
       }
 
-      const cat = normalizeFgCategory(rawCat);
+      const cat = normalizeFgCategoryHelper(rawCat, items);
       if (!cat) return;
 
       const pId = o.partyId || "unknown";
@@ -5529,7 +5531,7 @@ function AsmSalesDetailModal({
         const foundItem = items.find(it => it.name === o.itemModel || it.id === o.itemId);
         rawCat = foundItem?.category || "";
       }
-      const cat = normalizeFgCategory(rawCat);
+      const cat = normalizeFgCategoryHelper(rawCat, items);
       if (!cat) return;
 
       const pId = o.partyId || "unknown";

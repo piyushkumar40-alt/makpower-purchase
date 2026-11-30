@@ -6965,6 +6965,7 @@ export default function PurchaserDashboard({
             onPurgeEmptyCargos={onPurgeEmptyCargos}
             currentUser={currentUser}
             isAdmin={isAdmin}
+            handleOpenDocument={handleOpenDocument}
           />
         )}
         {activeTab === "cancelled" && (
@@ -7159,6 +7160,8 @@ export default function PurchaserDashboard({
               targets: [req]
             });
           }}
+          setEddModalConfig={setEddModalConfig}
+          handleOpenDocument={handleOpenDocument}
         />
       )}
 
@@ -8217,7 +8220,7 @@ function EditRequestModal({ request, requests, vendors, cargos = [], currentUser
 }
 
 // 2. DETAILED READ-ONLY VIEW MODAL (ALL 27 FIELDS)
-function ViewRequestModal({ request, vendors, cargos, cargoCompanies = [], purchasers, items = [], requests = [], onClose, onEditOrder, onCancelOrder, onDeleteOrder, isAdmin }) {
+function ViewRequestModal({ request, vendors, cargos, cargoCompanies = [], purchasers, items = [], requests = [], onClose, onEditOrder, onCancelOrder, onDeleteOrder, isAdmin, setEddModalConfig = () => {}, handleOpenDocument = () => {} }) {
   useModalEscape(onClose);
   const pName = purchasers.find(p => p.id === request.purchaserId)?.name || "Unknown";
   const vName = vendors.find(v => v.id === request.vendorId)?.name || "Unknown";
@@ -11503,7 +11506,8 @@ function PendingDocumentsPanel({
   onDeleteCargo,
   onPurgeEmptyCargos,
   currentUser,
-  isAdmin
+  isAdmin,
+  handleOpenDocument = () => {}
 }) {
   const [uploadingCargo, setUploadingCargo] = useState(null); // cargo being edited for docs
   const [itemPackingFiles, setItemPackingFiles] = useState({}); // { requestId: { name, data } }

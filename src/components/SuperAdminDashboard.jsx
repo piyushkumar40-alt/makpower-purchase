@@ -2244,7 +2244,7 @@ export default function SuperAdminDashboard({
                                   <ArrowRightLeft size={12} /> Transfer
                                 </button>
                                 <button 
-                                  onClick={() => setEditingVendor(vendor)} 
+                                  onClick={() => setSelectedVendorForDetail(vendor)} 
                                   className="btn btn-secondary btn-sm"
                                   style={{ padding: "4px 8px" }}
                                   title="Edit Vendor"

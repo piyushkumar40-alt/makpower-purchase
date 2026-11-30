@@ -1367,6 +1367,9 @@ export default function BundledUpcomingShipments({
           cargoCompanies={cargoCompanies}
           requests={requests}
           onUpdateCargo={onUpdateCargo}
+          onDeleteCargo={onDeleteCargo}
+          onPurgeEmptyCargos={onPurgeEmptyCargos}
+          currentUser={currentUser}
           onClose={() => setInspectedOrder(null)}
         />
       )}
@@ -1481,7 +1484,7 @@ export function EtaHistoryModal({ cargo, onClose }) {
 }
 
 // Read-only Order Inspection Modal
-export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors = [], purchasers = [], cargoCompanies = [], onClose, onUpdateCargo, requests = [] }) {
+export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors = [], purchasers = [], cargoCompanies = [], onClose, onUpdateCargo, requests = [], onDeleteCargo = null, onPurgeEmptyCargos = null, currentUser = {} }) {
   if (!initialOrder) return null;
   const order = (requests || []).find(r => r.id === initialOrder.id) || initialOrder;
 

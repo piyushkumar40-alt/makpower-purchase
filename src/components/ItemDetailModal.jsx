@@ -5,6 +5,7 @@ import {
   ZoomIn, ArrowRight, ArrowLeft, ShieldCheck, Tag, Info, History,
   Camera, Upload, Image, RotateCcw, AlertCircle, Copy, Check
 } from "lucide-react";
+import { cleanCategoryName } from "../utils/formatters";
 
 export default function ItemDetailModal({ 
   item, 
