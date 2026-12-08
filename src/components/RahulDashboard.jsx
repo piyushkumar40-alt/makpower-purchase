@@ -414,12 +414,13 @@ export default function RahulDashboard({
       }
     });
 
-    // Normalize any legacy Livi to Lily and guarantee Lily is present
-    for (const [key, val] of vMap.entries()) {
-      if (val.name && val.name.trim().toLowerCase() === "livi") {
-        vMap.delete(key);
-      }
+    // Guarantee Livi is present in Rahul Accounts vendor list
+    const hasLivi = Array.from(vMap.values()).some(v => v.name && v.name.trim().toLowerCase() === "livi");
+    if (!hasLivi) {
+      vMap.set("vend-livi", { id: "vend-livi", name: "Livi" });
     }
+
+    // Guarantee Lily is present in Rahul Accounts vendor list
     const hasLily = Array.from(vMap.values()).some(v => v.name && v.name.trim().toLowerCase() === "lily");
     if (!hasLily) {
       vMap.set("v-lily", { id: "v-lily", name: "Lily" });
@@ -917,8 +918,8 @@ export default function RahulDashboard({
       let vId = directVendor ? directVendor.id : (r.vendorId || "unassigned");
       let vendorName = directVendor ? directVendor.name : (r.vendorName || "");
       
-      // If vendor is genuinely unknown or legacy Livi, resolve true vendor:
-      if (!directVendor || !vendorName || vendorName === "Unknown Vendor" || vendorName === "—" || vendorName === "Unassigned Vendor" || vendorName.toLowerCase() === "livi" || String(r.vendorName || "").toLowerCase() === "livi" || cargoIdStr.includes("1792575495632")) {
+      // If vendor is genuinely unknown or cargo-1792575495632, resolve true vendor:
+      if (!directVendor || !vendorName || vendorName === "Unknown Vendor" || vendorName === "—" || vendorName === "Unassigned Vendor" || cargoIdStr.includes("1792575495632")) {
         const resV = resolveItemVendor(r, vendors, requests, cargos);
         if (resV && resV.name && resV.name !== "Unknown Vendor") {
           vId = resV.id || vId;
@@ -926,12 +927,6 @@ export default function RahulDashboard({
         } else {
           vendorName = vendorName || (vId === "unassigned" ? "Unassigned Vendor" : "Unknown Vendor");
         }
-      }
-
-      if (vendorName.toLowerCase() === "livi") {
-        const lilyV = (vendors || []).find(v => v && v.name && v.name.trim().toLowerCase() === "lily");
-        vendorName = lilyV?.name || "Lily";
-        if (lilyV?.id) vId = lilyV.id;
       }
 
       const oDate = r.orderDate || "No Date";

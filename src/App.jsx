@@ -165,37 +165,38 @@ export default function App() {
     }
     return initialUsers.map(normalizeUserData);
   });
-  const [vendors, setVendors] = useState(() => {
-    let list = initialCacheSnapshot?.vendors || [];
-    list = list.map(v => {
-      if (v && v.name && v.name.trim().toLowerCase() === "livi") {
-        return { ...v, name: "Lily" };
+  const normalizeVendorsList = (rawList) => {
+    let list = (rawList || []).map(v => {
+      if (v && v.id === "vend-livi" && v.name !== "Livi") {
+        return { ...v, name: "Livi" };
       }
       return v;
     });
-    if (!list.some(v => v.name && v.name.toLowerCase().trim() === "lily")) {
-      list = [...list, { id: "v-lily", name: "Lily", location: "China", purchaserIds: ["u-rahul"] }];
+    if (!list.some(v => v && v.name && v.name.toLowerCase().trim() === "livi")) {
+      list = [...list, { id: "vend-livi", name: "Livi", location: "China", purchaserIds: ["u-rahul"] }];
     }
     return list;
-  });
-  const [requests, setRequests] = useState(() => {
-    let list = initialCacheSnapshot?.requests || [];
-    return list.map(r => {
-      if (String(r.cargoId || "").includes("1792575495632") || (r.vendorName && r.vendorName.trim().toLowerCase() === "livi")) {
-        return { ...r, vendorId: (r.vendorId && r.vendorId !== "vend-livi") ? r.vendorId : "v-lily", vendorName: "Lily" };
+  };
+  const normalizeLiviRequests = (rawList) => {
+    return (rawList || []).map(r => {
+      if (String(r.cargoId || "").includes("1792575495632") || r.vendorId === "vend-livi") {
+        return { ...r, vendorId: (r.vendorId && r.vendorId !== "v-lily") ? r.vendorId : "vend-livi", vendorName: "Livi" };
       }
       return r;
     });
-  });
-  const [cargos, setCargos] = useState(() => {
-    let list = initialCacheSnapshot?.cargos || [];
-    return list.map(c => {
-      if (String(c.id || "").includes("1792575495632") || String(c.cargoDetail || "").includes("1792575495632") || (c.vendorName && c.vendorName.trim().toLowerCase() === "livi")) {
-        return { ...c, vendorId: (c.vendorId && c.vendorId !== "vend-livi") ? c.vendorId : "v-lily", vendorName: "Lily" };
+  };
+  const normalizeLiviCargos = (rawList) => {
+    return (rawList || []).map(c => {
+      if (String(c.id || "").includes("1792575495632") || String(c.cargoDetail || "").includes("1792575495632") || c.vendorId === "vend-livi") {
+        return { ...c, vendorId: (c.vendorId && c.vendorId !== "v-lily") ? c.vendorId : "vend-livi", vendorName: "Livi" };
       }
       return c;
     });
-  });
+  };
+
+  const [vendors, setVendors] = useState(() => normalizeVendorsList(initialCacheSnapshot?.vendors));
+  const [requests, setRequests] = useState(() => normalizeLiviRequests(initialCacheSnapshot?.requests));
+  const [cargos, setCargos] = useState(() => normalizeLiviCargos(initialCacheSnapshot?.cargos));
   const [cargoCompanies, setCargoCompanies] = useState(() => initialCacheSnapshot?.cargoCompanies || []);
   const [items, setItems] = useState(() => initialCacheSnapshot?.items || []);
   const [designations, setDesignations] = useState(() => initialCacheSnapshot?.designations || []);
@@ -1547,37 +1548,9 @@ export default function App() {
         }
 
         if (effectiveUsers && effectiveUsers.length > 0) setUsers(effectiveUsers);
-        setVendors(prev => {
-          let list = effectiveVendors.length > 0 ? effectiveVendors : (prev.length > 0 ? prev : []);
-          list = list.map(v => {
-            if (v && v.name && v.name.trim().toLowerCase() === "livi") {
-              return { ...v, name: "Lily" };
-            }
-            return v;
-          });
-          if (!list.some(v => v.name && v.name.toLowerCase().trim() === "lily")) {
-            list = [...list, { id: "v-lily", name: "Lily", location: "China", purchaserIds: ["u-rahul"] }];
-          }
-          return list;
-        });
-        setRequests(prev => {
-          let list = effectiveRequests.length > 0 ? effectiveRequests : (prev.length > 0 ? prev : []);
-          return list.map(r => {
-            if (String(r.cargoId || "").includes("1792575495632") || (r.vendorName && r.vendorName.trim().toLowerCase() === "livi")) {
-              return { ...r, vendorId: (r.vendorId && r.vendorId !== "vend-livi") ? r.vendorId : "v-lily", vendorName: "Lily" };
-            }
-            return r;
-          });
-        });
-        setCargos(prev => {
-          let list = effectiveCargos.length > 0 ? effectiveCargos : (prev.length > 0 ? prev : []);
-          return list.map(c => {
-            if (String(c.id || "").includes("1792575495632") || String(c.cargoDetail || "").includes("1792575495632") || (c.vendorName && c.vendorName.trim().toLowerCase() === "livi")) {
-              return { ...c, vendorId: (c.vendorId && c.vendorId !== "vend-livi") ? c.vendorId : "v-lily", vendorName: "Lily" };
-            }
-            return c;
-          });
-        });
+        setVendors(prev => normalizeVendorsList(effectiveVendors.length > 0 ? effectiveVendors : (prev.length > 0 ? prev : [])));
+        setRequests(prev => normalizeLiviRequests(effectiveRequests.length > 0 ? effectiveRequests : (prev.length > 0 ? prev : [])));
+        setCargos(prev => normalizeLiviCargos(effectiveCargos.length > 0 ? effectiveCargos : (prev.length > 0 ? prev : [])));
         setCargoCompanies(prev => {
           if (effectiveCargoCompanies.length > 0) return effectiveCargoCompanies;
           if (prev.length > 0 && effectiveCargoCompanies.length === 0) return prev;

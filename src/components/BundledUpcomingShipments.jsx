@@ -382,14 +382,9 @@ export default function BundledUpcomingShipments({
         vMap.set(c.vendorId, { id: c.vendorId, name: c.vendorName || c.vendorId });
       }
     });
-    for (const [key, val] of vMap.entries()) {
-      if (val.name && val.name.trim().toLowerCase() === "livi") {
-        vMap.delete(key);
-      }
-    }
-    const hasLily = Array.from(vMap.values()).some(v => v.name && v.name.trim().toLowerCase() === "lily");
-    if (!hasLily) {
-      vMap.set("v-lily", { id: "v-lily", name: "Lily" });
+    const hasLivi = Array.from(vMap.values()).some(v => v.name && v.name.trim().toLowerCase() === "livi");
+    if (!hasLivi) {
+      vMap.set("vend-livi", { id: "vend-livi", name: "Livi" });
     }
     const list = Array.from(vMap.values()).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     return list.map(v => {

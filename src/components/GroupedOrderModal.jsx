@@ -68,12 +68,8 @@ export default function GroupedOrderModal({
   }, [requests, orderGroup, isCargoGroup]);
 
   // Vendor & Purchaser Details
-  let vendorObj = vendors.find(v => v.id === orderGroup.vendorId);
-  let vendorName = vendorObj?.name || orderGroup.vendorName || "Unassigned Vendor";
-  if (vendorName.toLowerCase() === "livi" || orderGroup.vendorName?.toLowerCase() === "livi") {
-    const lilyVendor = (vendors || []).find(v => v && v.name && v.name.trim().toLowerCase() === "lily");
-    vendorName = lilyVendor?.name || "Lily";
-  }
+  const vendorObj = vendors.find(v => v.id === orderGroup.vendorId);
+  const vendorName = vendorObj?.name || orderGroup.vendorName || "Unassigned Vendor";
   const purchaserName = orderGroup.purchaserName || "Unassigned Purchaser";
   const orderDate = orderGroup.orderDate || "No Date";
 
