@@ -756,10 +756,17 @@ export default function PurchaserDashboard({
     }
   };
 
-  const handleDownloadShippingSampleFile = (availableItems = [], targetDate = "") => {
+  const downloadOrdersSampleFile = ({
+    availableItems = [],
+    targetDate = "",
+    isExplicitSelection = false,
+    newQtyMap = {},
+    newPriceMap = {},
+    filePrefix = "Sample_Shipping"
+  }) => {
     const headers = ["Item Name", "Qty", "Price"];
     let pool = availableItems;
-    if (targetDate && targetDate !== "all") {
+    if (!isExplicitSelection && targetDate && targetDate !== "all") {
       const filtered = availableItems.filter(r => {
         const rDateClean = parseFlexibleDate(r.orderDate);
         const selDateClean = parseFlexibleDate(targetDate);
@@ -767,55 +774,55 @@ export default function PurchaserDashboard({
       });
       if (filtered.length > 0) pool = filtered;
     }
-    let rows = [];
-    if (pool && pool.length > 0) {
-      rows = pool.slice(0, 15).map(r => [
-        r.model || "Item Model",
-        r.vendorOrderQuantity || r.orderQuantity || 50,
-        r.priceRmb || 10
-      ]);
-    } else {
-      rows = [
-        ["M11", 50, 15.5],
-        ["39LX", 100, 22.0],
-        ["BLP837", 30, 8.5],
-        ["BN51", 352, 12.0],
-        ["BN5M", 50, 14.2]
-      ];
-    }
-    const filename = (targetDate && targetDate !== "all") ? `Sample_Shipping_${targetDate}` : "Sample_Shipping_All_Dates";
+    const rows = (pool && pool.length > 0)
+      ? pool.map(r => {
+          const customQty = newQtyMap[r.id];
+          const effQty = (customQty !== undefined && customQty !== null && customQty !== "")
+            ? customQty
+            : (r.vendorOrderQuantity || r.orderQuantity || 50);
+          const customPrice = newPriceMap[r.id];
+          const effPrice = (customPrice !== undefined && customPrice !== null && customPrice !== "")
+            ? customPrice
+            : (r.priceRmb || 10);
+          return [
+            r.model || "Item Model",
+            effQty,
+            effPrice
+          ];
+        })
+      : [
+          ["M11", 50, 15.5],
+          ["39LX", 100, 22.0],
+          ["BLP837", 30, 8.5],
+          ["BN51", 352, 12.0],
+          ["BN5M", 50, 14.2]
+        ];
+    const filename = isExplicitSelection && pool.length > 0
+      ? `${filePrefix}_Selected_${pool.length}_Items`
+      : ((targetDate && targetDate !== "all") ? `${filePrefix}_${targetDate}` : `${filePrefix}_All_Dates`);
     downloadExcelOrCsv(headers, rows, filename);
   };
 
-  const handleDownloadVrSampleFile = (availableItems = [], targetDate = "") => {
-    const headers = ["Item Name", "Qty", "Price"];
-    let pool = availableItems;
-    if (targetDate && targetDate !== "all") {
-      const filtered = availableItems.filter(r => {
-        const rDateClean = parseFlexibleDate(r.orderDate);
-        const selDateClean = parseFlexibleDate(targetDate);
-        return r.orderDate === targetDate || (rDateClean && selDateClean && rDateClean === selDateClean);
-      });
-      if (filtered.length > 0) pool = filtered;
-    }
-    let rows = [];
-    if (pool && pool.length > 0) {
-      rows = pool.slice(0, 15).map(r => [
-        r.model || "Item Model",
-        r.vendorOrderQuantity || r.orderQuantity || 50,
-        r.priceRmb || 10
-      ]);
-    } else {
-      rows = [
-        ["M11", 50, 15.5],
-        ["39LX", 100, 22.0],
-        ["BLP837", 30, 8.5],
-        ["BN51", 352, 12.0],
-        ["BN5M", 50, 14.2]
-      ];
-    }
-    const filename = (targetDate && targetDate !== "all") ? `Sample_Vendor_Ready_${targetDate}` : "Sample_Vendor_Ready_All_Dates";
-    downloadExcelOrCsv(headers, rows, filename);
+  const handleDownloadShippingSampleFile = (availableItems = [], targetDate = "", isExplicitSelection = false) => {
+    downloadOrdersSampleFile({
+      availableItems,
+      targetDate,
+      isExplicitSelection,
+      newQtyMap: plannerNewQtyMap,
+      newPriceMap: plannerNewPriceMap,
+      filePrefix: "Sample_Shipping"
+    });
+  };
+
+  const handleDownloadVrSampleFile = (availableItems = [], targetDate = "", isExplicitSelection = false) => {
+    downloadOrdersSampleFile({
+      availableItems,
+      targetDate,
+      isExplicitSelection,
+      newQtyMap: vrNewQtyMap,
+      newPriceMap: vrNewPriceMap,
+      filePrefix: "Sample_Vendor_Ready"
+    });
   };
 
   // Step 1 Batch Update & Paste State
@@ -3895,13 +3902,16 @@ export default function PurchaserDashboard({
                     <button 
                       type="button"
                       onClick={() => {
-                        handleDownloadShippingSampleFile(readyRequests, step3SelectedOrderDate);
+                        const itemsToExport = selectedReadyRequests.length > 0 ? selectedReadyRequests : step3FilteredRequests;
+                        handleDownloadShippingSampleFile(itemsToExport, step3SelectedOrderDate, selectedReadyRequests.length > 0);
                       }}
                       className="btn btn-secondary btn-sm"
                       style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.82rem", padding: "6px 12px" }}
-                      title="Download sample Excel template (Item Name, Qty, Price)"
+                      title={selectedReadyRequests.length > 0
+                        ? `Download sample Excel file with ${selectedReadyRequests.length} selected order(s)`
+                        : "Download sample Excel template (Item Name, Qty, Price)"}
                     >
-                      <Download size={14} /> Download Sample File
+                      <Download size={14} /> Download Sample File{selectedReadyRequests.length > 0 ? ` (${selectedReadyRequests.length})` : ""}
                     </button>
                     <button 
                       type="button"
@@ -5291,12 +5301,18 @@ export default function PurchaserDashboard({
               <div style={{ marginLeft: "auto", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
                 <button 
                   type="button"
-                  onClick={() => handleDownloadVrSampleFile(rawVrItems, vrSelectedOrderDate)}
+                  onClick={() => {
+                    const selectedVr = vrCandidatePool.filter(r => vrChecked.includes(r.id));
+                    const itemsToExport = selectedVr.length > 0 ? selectedVr : rawVrItems;
+                    handleDownloadVrSampleFile(itemsToExport, vrSelectedOrderDate, selectedVr.length > 0);
+                  }}
                   className="btn btn-secondary btn-sm"
                   style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.82rem", padding: "8px 12px" }}
-                  title="Download sample Excel template (Item Name, Qty, Price)"
+                  title={vrChecked.length > 0
+                    ? `Download sample Excel file with ${vrChecked.length} selected order(s)`
+                    : "Download sample Excel template (Item Name, Qty, Price)"}
                 >
-                  <Download size={14} /> Download Sample File
+                  <Download size={14} /> Download Sample File{vrChecked.length > 0 ? ` (${vrChecked.length})` : ""}
                 </button>
                 <button 
                   type="button"
@@ -7250,6 +7266,7 @@ export default function PurchaserDashboard({
           availableItems={plannerCandidateRequests.filter(r => r.vendorId === plannerVendorId)}
           vendorName={vendors.find(v => v.id === plannerVendorId)?.name || "Selected Vendor"}
           defaultOrderDate={step3SelectedOrderDate}
+          selectedCount={plannerCandidateRequests.filter(r => r.vendorId === plannerVendorId && checkedRequestIds.includes(r.id)).length}
           onClose={() => setShowExcelUpdateModal(false)}
           onApplyMatches={(analysis) => {
             const { matchedReqIds, newQtyMap, newPriceMap, newDateMap, matched, unmatched, syncOrderDates, selectedUploadOrderDate } = analysis;
@@ -7305,7 +7322,12 @@ export default function PurchaserDashboard({
           }}
           onDownloadSample={(date) => {
             const readyRequests = plannerCandidateRequests.filter(r => r.vendorId === plannerVendorId);
-            handleDownloadShippingSampleFile(readyRequests, date || step3SelectedOrderDate);
+            const selected = readyRequests.filter(r => checkedRequestIds.includes(r.id));
+            handleDownloadShippingSampleFile(
+              selected.length > 0 ? selected : readyRequests,
+              date || step3SelectedOrderDate,
+              selected.length > 0
+            );
           }}
         />
       )}
@@ -7317,6 +7339,7 @@ export default function PurchaserDashboard({
           availableItems={vrCandidatePool}
           vendorName={vrFilter ? (vendors.find(v => v.id === vrFilter)?.name || "Selected Vendor") : "All Pending Vendors"}
           defaultOrderDate={vrSelectedOrderDate}
+          selectedCount={vrCandidatePool.filter(r => vrChecked.includes(r.id)).length}
           notFoundFileName="NotFound_VendorReady_Items"
           onClose={() => setShowVrExcelModal(false)}
           onApplyMatches={(analysis) => {
@@ -7377,7 +7400,12 @@ export default function PurchaserDashboard({
             setShowVrExcelModal(false);
           }}
           onDownloadSample={(date) => {
-            handleDownloadVrSampleFile(vrCandidatePool, date || vrSelectedOrderDate);
+            const selectedVr = vrCandidatePool.filter(r => vrChecked.includes(r.id));
+            handleDownloadVrSampleFile(
+              selectedVr.length > 0 ? selectedVr : vrCandidatePool,
+              date || vrSelectedOrderDate,
+              selectedVr.length > 0
+            );
           }}
         />
       )}
@@ -9129,6 +9157,7 @@ function ExcelShippingUpdateModal({
   title = "Update Quantities from Excel File",
   notFoundFileName = "NotFound_Items",
   defaultOrderDate = "",
+  selectedCount = 0,
   onClose,
   onApplyMatches,
   onDownloadSample
@@ -9397,11 +9426,15 @@ function ExcelShippingUpdateModal({
               onClick={() => onDownloadSample && onDownloadSample(selectedUploadOrderDate)}
               className="btn btn-secondary btn-sm"
               style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.8rem", whiteSpace: "nowrap", marginLeft: "auto" }}
-              title={selectedUploadOrderDate && selectedUploadOrderDate !== "all" 
-                ? `Download template pre-filled with items from ${selectedUploadOrderDate}` 
-                : "Download sample template with all available items"}
+              title={selectedCount > 0
+                ? `Download sample template with ${selectedCount} selected order(s)`
+                : (selectedUploadOrderDate && selectedUploadOrderDate !== "all" 
+                  ? `Download template pre-filled with items from ${selectedUploadOrderDate}` 
+                  : "Download sample template with all available items")}
             >
-              <Download size={14} /> Download Sample {selectedUploadOrderDate === "all" ? "(All Dates)" : (selectedUploadOrderDate ? `(${selectedUploadOrderDate})` : "File")}
+              <Download size={14} /> Download Sample {selectedCount > 0
+                ? `(${selectedCount} Selected)`
+                : (selectedUploadOrderDate === "all" ? "(All Dates)" : (selectedUploadOrderDate ? `(${selectedUploadOrderDate})` : "File"))}
             </button>
           </div>
 
