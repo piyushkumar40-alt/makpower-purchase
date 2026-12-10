@@ -22,7 +22,7 @@ import {
   Edit3
 } from "lucide-react";
 import { useModalEscape } from "../utils/useModalEscape";
-import { getPurchaserDisplayName, formatPunchDateTime, calculateTotalCargoPrice, isCargoMatch, calculateCargoTotalCartons, resolveItemVendorName } from "../utils/formatters";
+import { getPurchaserDisplayName, formatPunchDateTime, calculateTotalCargoPrice, isCargoMatch, calculateCargoTotalCartons, resolveItemVendorName, formatExactNumber } from "../utils/formatters";
 import { getOrderStage } from "./MasterOrderTracker";
 import CargoRatesBreakdown from "./CargoRatesBreakdown";
 
@@ -39,7 +39,8 @@ export default function GroupedOrderModal({
   onInspectSingleOrder = null,
   onOpenDocument = null,
   onEditCargo = null,
-  markingMode = "accounts"
+  markingMode = "accounts",
+  preserveExactDecimals = false
 }) {
   useModalEscape(onClose);
 
@@ -458,10 +459,10 @@ export default function GroupedOrderModal({
               Goods RMB Total
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--warning, #b45309)", marginTop: "2px" }}>
-              ¥{Math.round(totalRmb).toLocaleString()}
+              ¥{preserveExactDecimals ? formatExactNumber(totalRmb) : Math.round(totalRmb).toLocaleString()}
             </div>
             <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "2px" }}>
-              Avg: ¥{(totalPcs > 0 ? (totalRmb / totalPcs).toFixed(2) : "0.00")}/pc
+              Avg: ¥{(totalPcs > 0 ? (preserveExactDecimals ? formatExactNumber(totalRmb / totalPcs, 4) : (totalRmb / totalPcs).toFixed(2)) : (preserveExactDecimals ? "0" : "0.00"))}/pc
             </div>
           </div>
 
@@ -472,11 +473,11 @@ export default function GroupedOrderModal({
                 Cargo Freight Price
               </div>
               <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#10b981", marginTop: "2px" }}>
-                ¥{Math.round(modalCargoFreightPrice || 0).toLocaleString()}
+                ¥{preserveExactDecimals ? formatExactNumber(modalCargoFreightPrice || 0) : Math.round(modalCargoFreightPrice || 0).toLocaleString()}
               </div>
               <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "2px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                <span>Avg: <strong style={{ color: "#10b981" }}>¥{modalCargoPerPc.toFixed(2)}/pc</strong></span>
-                <span>Grand: <strong>¥{Math.round(totalRmb + modalCargoFreightPrice).toLocaleString()}</strong></span>
+                <span>Avg: <strong style={{ color: "#10b981" }}>¥{preserveExactDecimals ? formatExactNumber(modalCargoPerPc, 4) : modalCargoPerPc.toFixed(2)}/pc</strong></span>
+                <span>Grand: <strong>¥{preserveExactDecimals ? formatExactNumber(totalRmb + modalCargoFreightPrice) : Math.round(totalRmb + modalCargoFreightPrice).toLocaleString()}</strong></span>
               </div>
             </div>
           )}
@@ -506,7 +507,7 @@ export default function GroupedOrderModal({
         {/* ==================== CARGO RATES BREAKDOWN ==================== */}
         {isCargoGroup && orderGroup.cargoObj && (
           <div style={{ padding: "8px 24px 0", background: "var(--bg-main, #f8fafc)" }}>
-            <CargoRatesBreakdown cargo={orderGroup.cargoObj} collapsible={true} defaultExpanded={true} />
+            <CargoRatesBreakdown cargo={orderGroup.cargoObj} collapsible={true} defaultExpanded={true} preserveExactDecimals={preserveExactDecimals} />
           </div>
         )}
 
@@ -774,26 +775,26 @@ export default function GroupedOrderModal({
 
                     {/* Price RMB */}
                     <td style={{ fontWeight: 600, color: "var(--warning, #b45309)", whiteSpace: "nowrap" }}>
-                      {price > 0 ? `¥${price.toFixed(2)}` : "—"}
+                      {price > 0 ? `¥${preserveExactDecimals ? formatExactNumber(price) : price.toFixed(2)}` : "—"}
                     </td>
 
                     {/* Cargo / Pc (when cargo group) */}
                     {isCargoGroup && (
                       <td style={{ fontWeight: 600, color: "#10b981", whiteSpace: "nowrap" }}>
-                        {itemCargoPerPc > 0 ? `¥${itemCargoPerPc.toFixed(2)}` : "—"}
+                        {itemCargoPerPc > 0 ? `¥${preserveExactDecimals ? formatExactNumber(itemCargoPerPc, 4) : itemCargoPerPc.toFixed(2)}` : "—"}
                       </td>
                     )}
 
                     {/* Total RMB */}
                     <td style={{ fontWeight: 800, color: "var(--warning, #b45309)", whiteSpace: "nowrap" }}>
-                      <div>{totalRmbVal > 0 ? `¥${Math.round(totalRmbVal).toLocaleString()}` : "—"}</div>
+                      <div>{totalRmbVal > 0 ? `¥${preserveExactDecimals ? formatExactNumber(totalRmbVal) : Math.round(totalRmbVal).toLocaleString()}` : "—"}</div>
                       {isCargoGroup && <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontWeight: 500 }}>Goods</div>}
                     </td>
 
                     {/* Total Cargo (when cargo group) */}
                     {isCargoGroup && (
                       <td style={{ fontWeight: 700, color: "#10b981", whiteSpace: "nowrap" }}>
-                        <div>{itemTotalCargo > 0 ? `¥${Math.round(itemTotalCargo).toLocaleString()}` : "—"}</div>
+                        <div>{itemTotalCargo > 0 ? `¥${preserveExactDecimals ? formatExactNumber(itemTotalCargo) : Math.round(itemTotalCargo).toLocaleString()}` : "—"}</div>
                         <div style={{ fontSize: "0.68rem", color: "#059669", fontWeight: 500 }}>Cargo</div>
                       </td>
                     )}
@@ -801,7 +802,7 @@ export default function GroupedOrderModal({
                     {/* Grand Total (when cargo group) */}
                     {isCargoGroup && (
                       <td style={{ fontWeight: 800, color: "var(--text-main)", whiteSpace: "nowrap" }}>
-                        <div>{itemGrandTotal > 0 ? `¥${Math.round(itemGrandTotal).toLocaleString()}` : "—"}</div>
+                        <div>{itemGrandTotal > 0 ? `¥${preserveExactDecimals ? formatExactNumber(itemGrandTotal) : Math.round(itemGrandTotal).toLocaleString()}` : "—"}</div>
                         <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontWeight: 500 }}>Grand</div>
                       </td>
                     )}
@@ -949,11 +950,11 @@ export default function GroupedOrderModal({
           }}
         >
           <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
-            Showing <strong>{filteredModalItems.length}</strong> of <strong>{liveItems.length}</strong> items • Total: <strong style={{ color: "var(--primary)" }}>{totalPcs.toLocaleString()} Pcs</strong> • Goods: <strong style={{ color: "var(--warning, #b45309)" }}>¥{Math.round(totalRmb).toLocaleString()}</strong>
+            Showing <strong>{filteredModalItems.length}</strong> of <strong>{liveItems.length}</strong> items • Total: <strong style={{ color: "var(--primary)" }}>{totalPcs.toLocaleString()} Pcs</strong> • Goods: <strong style={{ color: "var(--warning, #b45309)" }}>¥{preserveExactDecimals ? formatExactNumber(totalRmb) : Math.round(totalRmb).toLocaleString()}</strong>
             {isCargoGroup && modalCargoFreightPrice > 0 && (
               <>
-                {" "}• Cargo: <strong style={{ color: "#10b981" }}>¥{Math.round(modalCargoFreightPrice).toLocaleString()}</strong> (¥{modalCargoPerPc.toFixed(2)}/pc)
-                {" "}• Grand: <strong style={{ color: "var(--text-main)" }}>¥{Math.round(totalRmb + modalCargoFreightPrice).toLocaleString()}</strong>
+                {" "}• Cargo: <strong style={{ color: "#10b981" }}>¥{preserveExactDecimals ? formatExactNumber(modalCargoFreightPrice) : Math.round(modalCargoFreightPrice).toLocaleString()}</strong> (¥{preserveExactDecimals ? formatExactNumber(modalCargoPerPc, 4) : modalCargoPerPc.toFixed(2)}/pc)
+                {" "}• Grand: <strong style={{ color: "var(--text-main)" }}>¥{preserveExactDecimals ? formatExactNumber(totalRmb + modalCargoFreightPrice) : Math.round(totalRmb + modalCargoFreightPrice).toLocaleString()}</strong>
               </>
             )}
           </div>

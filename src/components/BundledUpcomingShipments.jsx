@@ -27,7 +27,7 @@ import {
   CheckSquare,
   RotateCcw
 } from "lucide-react";
-import { downloadOrOpenBlob, getPurchaserDisplayName, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, isCargoMatch, reconcileCargosWithRequests, formatCancelDate, formatCancelTime, formatPunchDateTime, resolveCargoVendorName, resolveItemVendorName } from "../utils/formatters";
+import { downloadOrOpenBlob, getPurchaserDisplayName, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, isCargoMatch, reconcileCargosWithRequests, formatCancelDate, formatCancelTime, formatPunchDateTime, resolveCargoVendorName, resolveItemVendorName, formatExactNumber } from "../utils/formatters";
 import { uploadToCloudinary } from "../utils/upload";
 import CustomSelect from "./CustomSelect";
 import CargoDocumentModal from "./CargoDocumentModal";
@@ -48,7 +48,8 @@ export default function BundledUpcomingShipments({
   onPurgeEmptyCargos = null,
   initialStatusFilter = "upcoming",
   targetCargoId = null,
-  onClearTargetCargo = null
+  onClearTargetCargo = null,
+  preserveExactDecimals = false
 }) {
   const [statusFilter, setStatusFilter] = useState(targetCargoId ? "all" : (initialStatusFilter || "upcoming")); // "upcoming" | "delivered" | "all" | "pending_bill_verification" | "missing_bill"
 
@@ -468,7 +469,7 @@ export default function BundledUpcomingShipments({
             {stats.totalCargos} <span style={{ fontSize: "0.8rem", fontWeight: 500, color: "var(--text-muted)" }}>Cargos</span>
           </div>
           <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "4px" }}>
-            {stats.totalUnits.toLocaleString()} Pcs bundled • <strong style={{ color: "var(--primary)" }}>📦 {stats.totalCartons.toLocaleString()} Cartons</strong> ({stats.totalCbm.toFixed(1)} CBM)
+            {stats.totalUnits.toLocaleString()} Pcs bundled • <strong style={{ color: "var(--primary)" }}>📦 {stats.totalCartons.toLocaleString()} Cartons</strong> ({preserveExactDecimals ? formatExactNumber(stats.totalCbm, 4) : stats.totalCbm.toFixed(1)} CBM)
           </div>
         </div>
 
@@ -478,7 +479,7 @@ export default function BundledUpcomingShipments({
             <DollarSign size={18} style={{ color: "#10b981" }} />
           </div>
           <div style={{ fontSize: "1.6rem", fontWeight: 800, marginTop: "6px", color: "#10b981" }}>
-            ¥{stats.totalValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+            ¥{preserveExactDecimals ? formatExactNumber(stats.totalValue) : stats.totalValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
           </div>
           <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "4px" }}>
             Goods value currently on water / air freight
@@ -491,7 +492,7 @@ export default function BundledUpcomingShipments({
             <Truck size={18} style={{ color: "#f59e0b" }} />
           </div>
           <div style={{ fontSize: "1.6rem", fontWeight: 800, marginTop: "6px", color: "#f59e0b" }}>
-            ¥{stats.totalFreight.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+            ¥{preserveExactDecimals ? formatExactNumber(stats.totalFreight) : stats.totalFreight.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
           </div>
           <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "4px" }}>
             Carrier logistics freight expense
@@ -908,7 +909,7 @@ export default function BundledUpcomingShipments({
                 </div>
 
                 {/* Cargo Types & Rates Breakdown */}
-                <CargoRatesBreakdown cargo={cargo} />
+                <CargoRatesBreakdown cargo={cargo} preserveExactDecimals={preserveExactDecimals} />
 
                 {/* Associated Files / Documents */}
                 <div style={{ display: "flex", gap: "20px", flexWrap: "wrap", fontSize: "0.85rem", background: "rgba(0,0,0,0.1)", padding: "10px 16px", borderRadius: "8px", border: "1px solid var(--border-glass)", alignItems: "center", marginBottom: "12px" }}>
@@ -1265,10 +1266,10 @@ export default function BundledUpcomingShipments({
                               {/* Item Cost & Total Cost */}
                               <div style={{ textAlign: "right", display: "flex", flexDirection: "column", gap: "1px" }}>
                                 <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                                  Item Cost: <strong style={{ color: "var(--text-main)" }}>¥{unitCost.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
+                                  Item Cost: <strong style={{ color: "var(--text-main)" }}>¥{preserveExactDecimals ? formatExactNumber(unitCost) : unitCost.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</strong>
                                 </div>
                                 <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "var(--primary)" }}>
-                                  Total Cost: ¥{totalCost.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                  Total Cost: ¥{preserveExactDecimals ? formatExactNumber(totalCost) : totalCost.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                 </div>
                               </div>
 
@@ -1365,6 +1366,7 @@ export default function BundledUpcomingShipments({
           onDeleteCargo={onDeleteCargo}
           onPurgeEmptyCargos={onPurgeEmptyCargos}
           currentUser={currentUser}
+          preserveExactDecimals={preserveExactDecimals}
           onClose={() => setInspectedOrder(null)}
         />
       )}
@@ -1479,7 +1481,7 @@ export function EtaHistoryModal({ cargo, onClose }) {
 }
 
 // Read-only Order Inspection Modal
-export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors = [], purchasers = [], cargoCompanies = [], onClose, onUpdateCargo, requests = [], onDeleteCargo = null, onPurgeEmptyCargos = null, currentUser = {} }) {
+export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors = [], purchasers = [], cargoCompanies = [], onClose, onUpdateCargo, requests = [], onDeleteCargo = null, onPurgeEmptyCargos = null, currentUser = {}, preserveExactDecimals = false }) {
   if (!initialOrder) return null;
   const order = (requests || []).find(r => r.id === initialOrder.id) || initialOrder;
 
@@ -1599,11 +1601,11 @@ export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors
             </div>
             <div>
               <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Unit Price (RMB)</div>
-              <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#10b981", marginTop: "2px" }}>{unitPrice ? `¥${unitPrice}` : "—"}</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#10b981", marginTop: "2px" }}>{unitPrice ? `¥${preserveExactDecimals ? formatExactNumber(unitPrice) : unitPrice}` : "—"}</div>
             </div>
             <div>
               <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Total Price (RMB)</div>
-              <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#10b981", marginTop: "2px" }}>{totalVal ? `¥${totalVal.toLocaleString()}` : "—"}</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#10b981", marginTop: "2px" }}>{totalVal ? `¥${preserveExactDecimals ? formatExactNumber(totalVal) : totalVal.toLocaleString()}` : "—"}</div>
             </div>
             <div>
               <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Advance Payment</div>
@@ -1850,7 +1852,7 @@ export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors
           </div>
 
           {/* Cargo Rates & Package Types Breakdown */}
-          {cargo && <CargoRatesBreakdown cargo={cargo} />}
+          {cargo && <CargoRatesBreakdown cargo={cargo} preserveExactDecimals={preserveExactDecimals} />}
 
           {/* Cargo Associated Documents if available */}
           {cargo && ((cargo.packingListFile && cargo.packingListData) || (cargo.invoiceFile && cargo.invoiceData) || (cargo.cargoReceiptFile && cargo.cargoReceiptData)) && (

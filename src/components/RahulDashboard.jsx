@@ -46,7 +46,7 @@ import { EditCargoModal } from "./PurchaserDashboard";
 import CargoRatesBreakdown from "./CargoRatesBreakdown";
 import RahulDashboardLoading from "./RahulDashboardLoading";
 import { useSortableData } from "../utils/useSortableData";
-import { getPurchaserDisplayName, downloadOrOpenBlob, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, formatPunchDateTime, isCargoMatch, resolveCargoVendorName, resolveItemVendor, resolveItemVendorName } from "../utils/formatters";
+import { getPurchaserDisplayName, downloadOrOpenBlob, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, formatPunchDateTime, isCargoMatch, resolveCargoVendorName, resolveItemVendor, resolveItemVendorName, formatExactNumber } from "../utils/formatters";
 
 export default function RahulDashboard({ 
   currentUser = {}, 
@@ -76,6 +76,10 @@ export default function RahulDashboard({
   const isNitin = dashboardMode === "nitin" || currentUser?.role === "nitin" || currentUser?.id === "u-nitin" || String(currentUser?.name || "").toLowerCase().includes("nitin");
   const storagePrefix = isNitin ? "makpower_nitin_" : "makpower_rahul_";
   const navEventName = isNitin ? "makpower_nitin_navigate" : "makpower_rahul_navigate";
+
+  const formatPriceRmb = (val) => (isNitin ? Number(val).toFixed(2) : formatExactNumber(val));
+  const formatTotalRmb = (val) => (isNitin ? Math.round(val).toLocaleString() : formatExactNumber(val));
+  const formatPerPcRate = (val) => (isNitin ? Number(val).toFixed(2) : formatExactNumber(val, 4));
 
   const getPurchaserName = (r) => getPurchaserDisplayName(r, purchasers);
 
@@ -518,14 +522,16 @@ export default function RahulDashboard({
 
   // Active requests for the current tab:
   // When looking for cancelled orders, look across eligible requests.
+  // When on "all" tab (Rahul only), base is eligibleRequests (marked + unmarked).
   // When on "pending" tab, base is pendingRequests.
   // When on "submitted" tab, base is submittedRequests.
   const currentTabRequests = useMemo(() => {
     if (isLookingForCancelled) return eligibleRequests;
     if (quickStatus === "pending_mark") return pendingRequests;
     if (quickStatus === "marked") return submittedRequests;
+    if (!isNitin && activeTab === "all") return eligibleRequests;
     return activeTab === "pending" ? pendingRequests : submittedRequests;
-  }, [isLookingForCancelled, eligibleRequests, quickStatus, activeTab, pendingRequests, submittedRequests]);
+  }, [isLookingForCancelled, eligibleRequests, quickStatus, activeTab, pendingRequests, submittedRequests, isNitin]);
 
   // Multi-Level Filtered Requests
   const filteredRequests = useMemo(() => {
@@ -1163,13 +1169,14 @@ export default function RahulDashboard({
     const targetPool = (requests && requests.length > 0) ? requests : pendingRequests;
 
     if (isNitin) {
-      const updated = targetPool.filter(r => checkedIds.includes(r.id)).map(r => ({
+      const updated = targetPool.filter(r => checkedIds.includes(r.id) && !isItemMarked(r)).map(r => ({
         ...r,
         packingOrderedByNitin: "Yes",
         packingOrderedAt: now,
         packingOrderedBy: punchByName,
         packingOrderedById: punchById
       }));
+      if (updated.length === 0) return;
       const modelsList = updated.map(r => r.model).filter(Boolean).join(", ");
       onBatchUpdateRequests(
         updated,
@@ -1177,13 +1184,14 @@ export default function RahulDashboard({
         `Nitin confirmed outer packing order for ${updated.length} item(s)${modelsList ? `: ${modelsList}` : ""}`
       );
     } else {
-      const updated = targetPool.filter(r => checkedIds.includes(r.id)).map(r => ({
+      const updated = targetPool.filter(r => checkedIds.includes(r.id) && !isItemMarked(r)).map(r => ({
         ...r,
         purchaseUpdated: "Yes",
         purchaseUpdatedAt: now,
         purchaseUpdatedBy: punchByName,
         purchaseUpdatedById: punchById
       }));
+      if (updated.length === 0) return;
       onBatchUpdateRequests(updated);
     }
     setCheckedIds([]);
@@ -1197,13 +1205,14 @@ export default function RahulDashboard({
     const targetPool = (requests && requests.length > 0) ? requests : submittedRequests;
 
     if (isNitin) {
-      const updated = targetPool.filter(r => checkedIds.includes(r.id)).map(r => ({
+      const updated = targetPool.filter(r => checkedIds.includes(r.id) && isItemMarked(r)).map(r => ({
         ...r,
         packingOrderedByNitin: "No",
         packingOrderedAt: "",
         packingOrderedBy: "",
         packingOrderedById: ""
       }));
+      if (updated.length === 0) return;
       const modelsList = updated.map(r => r.model).filter(Boolean).join(", ");
       onBatchUpdateRequests(
         updated,
@@ -1211,13 +1220,14 @@ export default function RahulDashboard({
         `Nitin reverted packing order for ${updated.length} item(s)${modelsList ? `: ${modelsList}` : ""}`
       );
     } else {
-      const updated = targetPool.filter(r => checkedIds.includes(r.id)).map(r => ({
+      const updated = targetPool.filter(r => checkedIds.includes(r.id) && isItemMarked(r)).map(r => ({
         ...r,
         purchaseUpdated: "No",
         purchaseUpdatedAt: "",
         purchaseUpdatedBy: "",
         purchaseUpdatedById: ""
       }));
+      if (updated.length === 0) return;
       onBatchUpdateRequests(updated);
     }
     setCheckedIds([]);
@@ -1387,7 +1397,8 @@ export default function RahulDashboard({
         </div>
       </div>
 
-      {/* ==================== ACCOUNTS EXECUTIVE KPI BAR ==================== */}
+      {/* ==================== ACCOUNTS EXECUTIVE KPI BAR (Nitin only; hidden in Rahul Dashboard) ==================== */}
+      {isNitin && (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px", marginBottom: "24px" }}>
         
         {/* KPI 1: What's Coming (In Transit & Ready) */}
@@ -1499,6 +1510,7 @@ export default function RahulDashboard({
         </div>
 
       </div>
+      )}
 
 
 
@@ -1739,7 +1751,7 @@ export default function RahulDashboard({
                               <strong style={{ color: "#38bdf8" }}>📦 In Freight Transit</strong>
                             )}
                           </span>
-                          <span>📦 Bundled Items: <strong>{cargoItems.length} items</strong> (¥{Math.round(totalCargoRmb).toLocaleString()} RMB)</span>
+                          <span>📦 Bundled Items: <strong>{cargoItems.length} items</strong> (¥{formatTotalRmb(totalCargoRmb)} RMB)</span>
                         </div>
                       </div>
 
@@ -1955,8 +1967,8 @@ export default function RahulDashboard({
                                   <span style={{ color: "var(--text-muted)" }}>• Order Date: <strong>{item.orderDate || "—"}</strong></span>
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                                  <span style={{ color: "var(--text-muted)" }}>Unit: <strong style={{ color: "var(--text-main)" }}>¥{unitPrice}</strong></span>
-                                  <span style={{ color: "#10b981", fontWeight: 700 }}>Total: ¥{totalVal.toLocaleString()}</span>
+                                  <span style={{ color: "var(--text-muted)" }}>Unit: <strong style={{ color: "var(--text-main)" }}>¥{isNitin ? unitPrice : formatExactNumber(unitPrice)}</strong></span>
+                                  <span style={{ color: "#10b981", fontWeight: 700 }}>Total: ¥{formatTotalRmb(totalVal)}</span>
                                   <span 
                                     style={{ fontSize: "0.72rem", padding: "1px 6px", borderRadius: "4px", background: item.purchaseUpdated === "Yes" ? "rgba(16, 185, 129, 0.15)" : "rgba(236, 72, 153, 0.15)", color: item.purchaseUpdated === "Yes" ? "#10b981" : "#ec4899" }}
                                     title={item.purchaseUpdated === "Yes" ? (item.purchaseUpdatedAt ? `Punched by ${item.purchaseUpdatedBy || "Mr. Rahul Mann"} on ${formatPunchDateTime(item.purchaseUpdatedAt)}` : (item.purchaseUpdatedBy ? `Punched by ${item.purchaseUpdatedBy}` : "Pre-audit Legacy Record")) : "Pending mark purchase in ledger"}
@@ -1997,6 +2009,7 @@ export default function RahulDashboard({
             initialStatusFilter={targetCargoId ? "all" : transitStatusFilter}
             targetCargoId={targetCargoId}
             onClearTargetCargo={() => setTargetCargoId(null)}
+            preserveExactDecimals={!isNitin}
           />
         </div>
       )}
@@ -2080,6 +2093,20 @@ export default function RahulDashboard({
             >
               <CheckCircle size={15} /> {isNitin ? "Packing Purchased Archive" : "Marked in Ledger Archive"} ({submittedRequests.length})
             </button>
+
+            {!isNitin && (
+              <button 
+                onClick={() => { 
+                  setActiveTab("all"); 
+                  if (quickStatus === "pending_mark" || quickStatus === "marked") setQuickStatus("all"); 
+                  setCheckedIds([]); 
+                }} 
+                className={`tab-btn ${activeTab === "all" ? "active" : ""}`}
+                style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+              >
+                <Layers size={15} /> All (Marked + Unmarked) ({eligibleRequests.length})
+              </button>
+            )}
           </div>
         <>
           {/* ==================== MULTI-LEVEL FILTRATION PANEL ==================== */}
@@ -2402,7 +2429,7 @@ export default function RahulDashboard({
                 </span>
                 {checkedIds.length > 0 && (
                   <span style={{ fontSize: "0.82rem", color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span>(Total Goods: <strong style={{ color: "var(--warning, #b45309)" }}>¥{Math.round(pendingRequests.filter(r => checkedIds.includes(r.id)).reduce((sum, r) => sum + ((r.orderQuantity || 0) * (r.priceRmb || 0)), 0)).toLocaleString()}</strong></span>
+                    <span>(Total Goods: <strong style={{ color: "var(--warning, #b45309)" }}>¥{formatTotalRmb(pendingRequests.filter(r => checkedIds.includes(r.id)).reduce((sum, r) => sum + ((r.orderQuantity || 0) * (r.priceRmb || 0)), 0))}</strong></span>
                     {(() => {
                       const selectedReqs = pendingRequests.filter(r => checkedIds.includes(r.id));
                       let totalCartons = selectedReqs.reduce((sum, r) => sum + (r.totalCartons || (r.itemsPerCarton ? Math.ceil((r.orderQuantity || 0) / r.itemsPerCarton) : 0)), 0);
@@ -2434,7 +2461,7 @@ export default function RahulDashboard({
                         }
                       });
                       return cargoSum > 0 ? (
-                        <span>| Cargo Price: <strong style={{ color: "#10b981" }}>¥{Math.round(cargoSum).toLocaleString()}</strong></span>
+                        <span>| Cargo Price: <strong style={{ color: "#10b981" }}>¥{formatTotalRmb(cargoSum)}</strong></span>
                       ) : null;
                     })()}
                     <span>)</span>
@@ -2475,6 +2502,51 @@ export default function RahulDashboard({
                 </button>
               </div>
             )}
+
+            {!isNitin && activeTab === "all" && (() => {
+              const selectedAllReqs = filteredRequests.filter(r => checkedIds.includes(r.id));
+              const selectedPending = selectedAllReqs.filter(r => !isItemMarked(r));
+              const selectedMarked = selectedAllReqs.filter(r => isItemMarked(r));
+              const selectedGoodsTotal = selectedAllReqs.reduce((sum, r) => sum + ((parseInt(r.orderQuantity, 10) || 0) * (parseFloat(r.priceRmb) || 0)), 0);
+              return (
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>
+                    Selected: <strong style={{ color: "var(--primary)" }}>{selectedAllReqs.length}</strong> of {filteredRequests.length} items
+                  </span>
+                  {selectedAllReqs.length > 0 && (
+                    <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                      (Goods: <strong style={{ color: "var(--warning, #b45309)" }}>¥{formatTotalRmb(selectedGoodsTotal)}</strong>)
+                    </span>
+                  )}
+                  <button 
+                    onClick={handleSubmitUpdate}
+                    disabled={selectedPending.length === 0}
+                    className="btn btn-primary"
+                    style={{ padding: "8px 16px", display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 700 }}
+                  >
+                    <CheckCircle size={15} /> Mark {selectedPending.length || ""} Pending
+                  </button>
+                  {selectedMarked.length > 0 && (
+                    <button 
+                      onClick={handleUnsubmitUpdate}
+                      className="btn btn-secondary"
+                      style={{ 
+                        padding: "8px 14px", 
+                        color: "#ef4444", 
+                        borderColor: "rgba(239, 68, 68, 0.4)", 
+                        background: "rgba(239, 68, 68, 0.1)",
+                        fontWeight: 600,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px"
+                      }}
+                    >
+                      <RotateCcw size={14} /> Undo {selectedMarked.length} Marked
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* ==================== WORKBOARD TABLE ==================== */}
@@ -2721,7 +2793,7 @@ export default function RahulDashboard({
                               {/* Item Value (Goods Total) */}
                               <td style={{ fontSize: "0.88rem", whiteSpace: "nowrap" }}>
                                 <div style={{ fontWeight: 800, color: "var(--warning, #b45309)" }}>
-                                  ¥{Math.round(group.totalGoodsRmb).toLocaleString()}
+                                  ¥{formatTotalRmb(group.totalGoodsRmb)}
                                 </div>
                                 <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontWeight: 600 }}>
                                   Goods ({group.totalQty.toLocaleString()} pcs)
@@ -2733,14 +2805,14 @@ export default function RahulDashboard({
                                 {group.cargoFreightPrice > 0 ? (
                                   <div>
                                     <div style={{ fontSize: "0.85rem", color: "#10b981", fontWeight: 700 }}>
-                                      ¥{Math.round(group.cargoFreightPrice).toLocaleString()}
+                                      ¥{formatTotalRmb(group.cargoFreightPrice)}
                                     </div>
                                     {group.cargoObj && (
-                                      <CargoRatesBreakdown cargo={group.cargoObj} compact={true} />
+                                      <CargoRatesBreakdown cargo={group.cargoObj} compact={true} preserveExactDecimals={!isNitin} />
                                     )}
                                     {group.cargoPricePerPc > 0 && (
                                       <div style={{ fontSize: "0.72rem", color: "#059669", fontWeight: 600 }}>
-                                        (¥{group.cargoPricePerPc.toFixed(2)}/pc)
+                                        (¥{formatPerPcRate(group.cargoPricePerPc)}/pc)
                                       </div>
                                     )}
                                   </div>
@@ -2752,7 +2824,7 @@ export default function RahulDashboard({
                               {/* Grand Total */}
                               <td style={{ fontSize: "0.88rem", whiteSpace: "nowrap" }}>
                                 <div style={{ fontWeight: 800, color: "var(--text-main)" }}>
-                                  ¥{Math.round(group.grandTotalRmb).toLocaleString()}
+                                  ¥{formatTotalRmb(group.grandTotalRmb)}
                                 </div>
                               </td>
 
@@ -2846,7 +2918,21 @@ export default function RahulDashboard({
 
                               {/* Ledger / Packing Status */}
                               <td>
-                                {activeTab === "pending" ? (
+                                {activeTab === "all" && !isNitin ? (
+                                  group.pendingCount === 0 && group.markedCount > 0 ? (
+                                    <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(16, 185, 129, 0.15)", color: "#10b981", border: "1px solid rgba(16, 185, 129, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                      ✓ Marked in Ledger ({group.items.length})
+                                    </span>
+                                  ) : group.markedCount === 0 ? (
+                                    <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(245, 158, 11, 0.15)", color: "#f59e0b", border: "1px solid rgba(245, 158, 11, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                      ⏳ Pending Mark ({group.items.length})
+                                    </span>
+                                  ) : (
+                                    <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(56, 189, 248, 0.15)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                      ⚡ {group.markedCount}/{group.items.length} Marked ({group.pendingCount} Pending)
+                                    </span>
+                                  )
+                                ) : activeTab === "pending" ? (
                                   group.allCargoMarkedCount > 0 ? (
                                     <span 
                                       style={{ 
@@ -2928,7 +3014,32 @@ export default function RahulDashboard({
                               {/* Actions */}
                               <td style={{ textAlign: "center", whiteSpace: "nowrap" }} onClick={e => e.stopPropagation()}>
                                 <div style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
-                                  {activeTab === "pending" ? (
+                                  {activeTab === "all" && !isNitin ? (
+                                    <>
+                                      {group.pendingCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleMarkGroup(group.items, true)}
+                                          className="btn btn-primary btn-sm"
+                                          style={{ padding: "4px 8px", fontSize: "0.72rem", fontWeight: 700, background: "#10b981", borderColor: "#10b981" }}
+                                          title={`Mark ${group.pendingCount} pending item(s) in this cargo shipment as purchased`}
+                                        >
+                                          ✓ Mark ({group.pendingCount})
+                                        </button>
+                                      )}
+                                      {group.markedCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleMarkGroup(group.items, false)}
+                                          className="btn btn-secondary btn-sm"
+                                          style={{ padding: "3px 7px", fontSize: "0.7rem", color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.4)", background: "rgba(239, 68, 68, 0.08)" }}
+                                          title={`Revert ${group.markedCount} marked item(s) to pending`}
+                                        >
+                                          <RotateCcw size={11} style={{ marginRight: "3px" }} /> Undo ({group.markedCount})
+                                        </button>
+                                      )}
+                                    </>
+                                  ) : activeTab === "pending" ? (
                                     <button
                                       type="button"
                                       onClick={() => handleMarkGroup(group.items, true)}
@@ -2983,7 +3094,7 @@ export default function RahulDashboard({
                                     </button>
                                   </div>
                                   {group.cargoObj && (
-                                    <CargoRatesBreakdown cargo={group.cargoObj} collapsible={true} defaultExpanded={false} />
+                                    <CargoRatesBreakdown cargo={group.cargoObj} collapsible={true} defaultExpanded={false} preserveExactDecimals={!isNitin} />
                                   )}
                                   <table className="custom-table" style={{ fontSize: "0.79rem", margin: 0, background: "var(--bg-card, #ffffff)" }}>
                                     <thead>
@@ -3034,11 +3145,11 @@ export default function RahulDashboard({
                                             <td style={{ whiteSpace: "nowrap", fontWeight: 600 }}>{vName}</td>
                                             <td>{it.category || "—"}</td>
                                             <td style={{ fontWeight: 600 }}>{itQty.toLocaleString()} Pcs</td>
-                                            <td style={{ color: "var(--warning, #b45309)", fontWeight: 600 }}>{itPrice > 0 ? `¥${itPrice.toFixed(2)}` : "—"}</td>
-                                            <td style={{ color: "#10b981", fontWeight: 600 }}>{itCargoPerPc > 0 ? `¥${itCargoPerPc.toFixed(2)}` : "—"}</td>
-                                            <td style={{ fontWeight: 700, color: "var(--warning, #b45309)" }}>{itGoodsRmb > 0 ? `¥${Math.round(itGoodsRmb).toLocaleString()}` : "—"}</td>
-                                            <td style={{ fontWeight: 700, color: "#10b981" }}>{itCargoRmb > 0 ? `¥${Math.round(itCargoRmb).toLocaleString()}` : "—"}</td>
-                                            <td style={{ fontWeight: 800, color: "var(--text-main)" }}>{itGrandTotal > 0 ? `¥${Math.round(itGrandTotal).toLocaleString()}` : "—"}</td>
+                                            <td style={{ color: "var(--warning, #b45309)", fontWeight: 600 }}>{itPrice > 0 ? `¥${formatPriceRmb(itPrice)}` : "—"}</td>
+                                            <td style={{ color: "#10b981", fontWeight: 600 }}>{itCargoPerPc > 0 ? `¥${formatPerPcRate(itCargoPerPc)}` : "—"}</td>
+                                            <td style={{ fontWeight: 700, color: "var(--warning, #b45309)" }}>{itGoodsRmb > 0 ? `¥${formatTotalRmb(itGoodsRmb)}` : "—"}</td>
+                                            <td style={{ fontWeight: 700, color: "#10b981" }}>{itCargoRmb > 0 ? `¥${formatTotalRmb(itCargoRmb)}` : "—"}</td>
+                                            <td style={{ fontWeight: 800, color: "var(--text-main)" }}>{itGrandTotal > 0 ? `¥${formatTotalRmb(itGrandTotal)}` : "—"}</td>
                                             <td>
                                               <span style={{ padding: "2px 6px", borderRadius: "4px", fontSize: "0.7rem", fontWeight: 700, background: itStage.bgColor, color: itStage.badgeColor }}>
                                                 {itStage.label}
@@ -3199,7 +3310,7 @@ export default function RahulDashboard({
 
                             {/* Total RMB */}
                             <td style={{ fontWeight: 800, color: "var(--warning, #b45309)", fontSize: "0.88rem" }}>
-                              {group.totalRmb > 0 ? `¥${Math.round(group.totalRmb).toLocaleString()}` : "—"}
+                              {group.totalRmb > 0 ? `¥${formatTotalRmb(group.totalRmb)}` : "—"}
                             </td>
 
                             {/* Dominant Stage */}
@@ -3223,7 +3334,21 @@ export default function RahulDashboard({
 
                             {/* Ledger Status */}
                             <td>
-                              {activeTab === "pending" ? (
+                              {activeTab === "all" && !isNitin ? (
+                                group.pendingCount === 0 && group.markedCount > 0 ? (
+                                  <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(16, 185, 129, 0.15)", color: "#10b981", border: "1px solid rgba(16, 185, 129, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    ✓ Marked in Ledger ({group.items.length})
+                                  </span>
+                                ) : group.markedCount === 0 ? (
+                                  <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(245, 158, 11, 0.15)", color: "#f59e0b", border: "1px solid rgba(245, 158, 11, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    ⏳ Pending Mark ({group.items.length})
+                                  </span>
+                                ) : (
+                                  <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "0.72rem", fontWeight: 700, background: "rgba(56, 189, 248, 0.15)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.35)", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    ⚡ {group.markedCount}/{group.items.length} Marked ({group.pendingCount} Pending)
+                                  </span>
+                                )
+                              ) : activeTab === "pending" ? (
                                 group.allCargoMarkedCount > 0 ? (
                                   <span 
                                     style={{ 
@@ -3304,7 +3429,32 @@ export default function RahulDashboard({
 
                             {/* Group Action Button */}
                             <td style={{ textAlign: "center" }} onClick={e => e.stopPropagation()}>
-                              {activeTab === "pending" ? (
+                              {activeTab === "all" && !isNitin ? (
+                                <div style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
+                                  {group.pendingCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMarkGroup(group.items, true)}
+                                      className="btn btn-primary btn-sm"
+                                      style={{ padding: "4px 10px", fontSize: "0.74rem", fontWeight: 700, background: "#10b981", borderColor: "#10b981" }}
+                                      title={`Mark ${group.pendingCount} pending item(s) in this order as purchased`}
+                                    >
+                                      ✓ Mark ({group.pendingCount})
+                                    </button>
+                                  )}
+                                  {group.markedCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMarkGroup(group.items, false)}
+                                      className="btn btn-secondary btn-sm"
+                                      style={{ padding: "3px 8px", fontSize: "0.72rem", color: "#ef4444", borderColor: "rgba(239, 68, 68, 0.4)", background: "rgba(239, 68, 68, 0.08)" }}
+                                      title={`Revert ${group.markedCount} marked item(s) in this order to pending`}
+                                    >
+                                      <RotateCcw size={12} style={{ marginRight: "3px" }} /> Undo ({group.markedCount})
+                                    </button>
+                                  )}
+                                </div>
+                              ) : activeTab === "pending" ? (
                                 <button
                                   type="button"
                                   onClick={() => handleMarkGroup(group.items, true)}
@@ -3386,8 +3536,8 @@ export default function RahulDashboard({
                                           </td>
                                           <td>{it.category || "—"}</td>
                                           <td style={{ fontWeight: 600 }}>{itQty.toLocaleString()} Pcs</td>
-                                          <td style={{ color: "var(--warning, #b45309)", fontWeight: 600 }}>{itPrice > 0 ? `¥${itPrice.toFixed(2)}` : "—"}</td>
-                                          <td style={{ fontWeight: 700, color: "var(--warning, #b45309)" }}>{itTotalRmb > 0 ? `¥${Math.round(itTotalRmb).toLocaleString()}` : "—"}</td>
+                                          <td style={{ color: "var(--warning, #b45309)", fontWeight: 600 }}>{itPrice > 0 ? `¥${formatPriceRmb(itPrice)}` : "—"}</td>
+                                          <td style={{ fontWeight: 700, color: "var(--warning, #b45309)" }}>{itTotalRmb > 0 ? `¥${formatTotalRmb(itTotalRmb)}` : "—"}</td>
                                           <td>
                                             <span style={{ padding: "2px 6px", borderRadius: "4px", fontSize: "0.7rem", fontWeight: 700, background: itStage.bgColor, color: itStage.badgeColor }}>
                                               {itStage.label}
@@ -3485,7 +3635,10 @@ export default function RahulDashboard({
                       }} />
                       <RenderSortHeader colKey="packingOrderedByNitin" title={isNitin ? "Packing Purchased?" : "Packing Ordered?"} />
                       <th>Cargo Documents</th>
-                      {activeTab === "submitted" && (
+                      {activeTab === "all" && !isNitin && (
+                        <RenderSortHeader colKey="purchaseUpdated" title="Ledger Status" getValue={r => (isItemMarked(r) ? "Marked" : "Pending")} />
+                      )}
+                      {(activeTab === "submitted" || (activeTab === "all" && !isNitin)) && (
                         <>
                           <RenderSortHeader colKey={isNitin ? "packingOrderedAt" : "purchaseUpdatedAt"} title={isNitin ? "Confirmed At" : "Punched Timestamp"} getValue={r => (isNitin ? (r.packingOrderedAt || "") : (r.purchaseUpdatedAt || ""))} />
                           <RenderSortHeader colKey={isNitin ? "packingOrderedBy" : "purchaseUpdatedBy"} title={isNitin ? "Confirmed By" : "Punch By"} getValue={r => (isNitin ? (r.packingOrderedBy || "Mr. Nitin (Packing)") : (r.purchaseUpdatedBy || "Mr. Rahul Mann"))} />
@@ -3614,12 +3767,12 @@ export default function RahulDashboard({
 
                           {/* Price RMB */}
                           <td style={{ fontWeight: 600, color: "var(--warning, #b45309)" }}>
-                            {price > 0 ? `¥${price.toFixed(2)}` : "—"}
+                            {price > 0 ? `¥${formatPriceRmb(price)}` : "—"}
                           </td>
 
                           {/* Total RMB */}
                           <td style={{ fontWeight: 800, color: "var(--warning, #b45309)" }}>
-                            {totalRmb > 0 ? `¥${Math.round(totalRmb).toLocaleString()}` : "—"}
+                            {totalRmb > 0 ? `¥${formatTotalRmb(totalRmb)}` : "—"}
                           </td>
 
                           {/* Vendor EDD */}
@@ -3687,13 +3840,13 @@ export default function RahulDashboard({
                                   <div>
                                     <div style={{ fontWeight: 700, color: "#10b981", fontSize: "0.82rem" }}>
                                       {total > 0 
-                                        ? `${getCurrencySymbol(cur)}${Number(total).toLocaleString()}` 
+                                        ? `${getCurrencySymbol(cur)}${isNitin ? Number(total).toLocaleString() : formatExactNumber(total)}` 
                                         : `${getCurrencySymbol(cur)}${rate}`}
                                     </div>
-                                    {c && <CargoRatesBreakdown cargo={c} compact={true} />}
+                                    {c && <CargoRatesBreakdown cargo={c} compact={true} preserveExactDecimals={!isNitin} />}
                                     {perPcRate > 0 && (
                                       <div style={{ fontSize: "0.72rem", color: "#059669", fontWeight: 600 }}>
-                                        {getCurrencySymbol(cur)}{perPcRate.toFixed(2)}/pc
+                                        {getCurrencySymbol(cur)}{formatPerPcRate(perPcRate)}/pc
                                       </div>
                                     )}
                                     {rate && uom && uom !== "per Pc" && (
@@ -3810,17 +3963,31 @@ export default function RahulDashboard({
                             )}
                           </td>
 
-                          {activeTab === "submitted" && (
+                          {activeTab === "all" && !isNitin && (
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {isItemMarked(r) ? (
+                                <span style={{ padding: "2px 7px", borderRadius: "6px", fontSize: "0.74rem", fontWeight: 700, background: "rgba(16, 185, 129, 0.12)", color: "#10b981", border: "1px solid rgba(16, 185, 129, 0.3)" }}>
+                                  ✓ Marked
+                                </span>
+                              ) : (
+                                <span style={{ padding: "2px 7px", borderRadius: "6px", fontSize: "0.74rem", fontWeight: 600, background: "rgba(245, 158, 11, 0.12)", color: "#f59e0b", border: "1px solid rgba(245, 158, 11, 0.3)" }}>
+                                  ⏳ Pending
+                                </span>
+                              )}
+                            </td>
+                          )}
+
+                          {(activeTab === "submitted" || (activeTab === "all" && !isNitin)) && (
                             <>
                               <td style={{ fontSize: "0.78rem", whiteSpace: "nowrap", color: "var(--text-main)" }}>
                                 {isNitin 
                                   ? (r.packingOrderedAt ? formatPunchDateTime(r.packingOrderedAt) : "—")
-                                  : (r.purchaseUpdatedAt ? formatPunchDateTime(r.purchaseUpdatedAt) : "Pre-audit Legacy")}
+                                  : (isItemMarked(r) ? (r.purchaseUpdatedAt ? formatPunchDateTime(r.purchaseUpdatedAt) : "Pre-audit Legacy") : "—")}
                               </td>
-                              <td style={{ fontSize: "0.82rem", fontWeight: 700, color: isNitin ? "#ec4899" : "#10b981", whiteSpace: "nowrap" }}>
-                                👤 {isNitin 
-                                  ? (r.packingOrderedBy || (r.packingOrderedAt ? "Mr. Nitin (Packing)" : "Nitin (Packing)"))
-                                  : (r.purchaseUpdatedBy || (r.purchaseUpdatedAt ? "Mr. Rahul Mann" : "Pre-audit Legacy"))}
+                              <td style={{ fontSize: "0.82rem", fontWeight: 700, color: isNitin ? "#ec4899" : (isItemMarked(r) ? "#10b981" : "var(--text-muted)"), whiteSpace: "nowrap" }}>
+                                {isNitin 
+                                  ? `👤 ${r.packingOrderedBy || (r.packingOrderedAt ? "Mr. Nitin (Packing)" : "Nitin (Packing)")}`
+                                  : (isItemMarked(r) ? `👤 ${r.purchaseUpdatedBy || (r.purchaseUpdatedAt ? "Mr. Rahul Mann" : "Pre-audit Legacy")}` : "—")}
                               </td>
                             </>
                           )}
@@ -3846,6 +4013,7 @@ export default function RahulDashboard({
           cargoCompanies={cargoCompanies}
           requests={requests}
           onUpdateCargo={onUpdateCargo}
+          preserveExactDecimals={!isNitin}
           onClose={() => setInspectedOrder(null)}
         />
       )}
@@ -3876,6 +4044,7 @@ export default function RahulDashboard({
           onOpenDocument={handleOpenDocument}
           onEditCargo={(cargoToEdit) => setEditingCargo(cargoToEdit)}
           markingMode={isNitin ? "packing" : "accounts"}
+          preserveExactDecimals={!isNitin}
         />
       )}
 

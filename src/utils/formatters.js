@@ -1469,6 +1469,18 @@ export const resolveItemVendorName = (r, vendors = [], requests = [], cargos = [
   return v?.name || "Unknown Vendor";
 };
 
+/**
+ * Formats a numeric value preserving decimal points as entered (e.g. 0.095 -> "0.095")
+ * without rounding to 2 decimals, while stripping IEEE-754 float noise.
+ */
+export const formatExactNumber = (value, maxDecimals = 10) => {
+  if (value === null || value === undefined || value === "") return "0";
+  const num = typeof value === "number" ? value : parseFloat(value);
+  if (isNaN(num)) return "0";
+  const cleaned = Number(num.toPrecision(12));
+  return cleaned.toLocaleString("en-US", { maximumFractionDigits: maxDecimals });
+};
+
 
 
 

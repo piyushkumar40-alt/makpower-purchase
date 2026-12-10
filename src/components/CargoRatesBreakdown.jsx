@@ -1,8 +1,8 @@
 import React, { useState } from "react";
-import { getCargoRates, getCurrencySymbol, calculateCargoTotalCartons, calculateTotalCargoPrice } from "../utils/formatters";
+import { getCargoRates, getCurrencySymbol, calculateCargoTotalCartons, calculateTotalCargoPrice, formatExactNumber } from "../utils/formatters";
 import { Package, Layers, ChevronDown, ChevronUp } from "lucide-react";
 
-export default function CargoRatesBreakdown({ cargo, compact = false, collapsible = false, defaultExpanded = true, showTitle = true }) {
+export default function CargoRatesBreakdown({ cargo, compact = false, collapsible = false, defaultExpanded = true, showTitle = true, preserveExactDecimals = false }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const rates = getCargoRates(cargo);
 
@@ -97,7 +97,7 @@ export default function CargoRatesBreakdown({ cargo, compact = false, collapsibl
           <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
             Total: <strong style={{ color: "var(--warning, #f59e0b)" }}>📦 {totalCartons} Cartons</strong>
             {" | "}
-            Total Freight: <strong style={{ color: "#10b981" }}>{curSymbol}{Number(totalPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong>
+            Total Freight: <strong style={{ color: "#10b981" }}>{curSymbol}{preserveExactDecimals ? formatExactNumber(totalPrice) : Number(totalPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong>
           </div>
         </div>
       )}
@@ -138,7 +138,7 @@ export default function CargoRatesBreakdown({ cargo, compact = false, collapsibl
                     ) : (r.uom === "Flat Rate" ? "Fixed Freight" : "—")}
                   </td>
                   <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#10b981", fontSize: "0.85rem" }}>
-                    {curSymbol}{Number(r.totalCost || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    {curSymbol}{preserveExactDecimals ? formatExactNumber(r.totalCost || 0) : Number(r.totalCost || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                   </td>
                 </tr>
               ))}
@@ -156,7 +156,7 @@ export default function CargoRatesBreakdown({ cargo, compact = false, collapsibl
                     Consolidated Multi-Type Cargo
                   </td>
                   <td style={{ padding: "8px 8px", textAlign: "right", color: "#10b981", fontSize: "0.92rem" }}>
-                    {curSymbol}{Number(totalPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    {curSymbol}{preserveExactDecimals ? formatExactNumber(totalPrice) : Number(totalPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                   </td>
                 </tr>
               </tfoot>
