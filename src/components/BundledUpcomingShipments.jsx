@@ -27,7 +27,7 @@ import {
   CheckSquare,
   RotateCcw
 } from "lucide-react";
-import { downloadOrOpenBlob, getPurchaserDisplayName, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, isCargoMatch, reconcileCargosWithRequests, formatCancelDate, formatCancelTime, formatPunchDateTime, resolveCargoVendorName, resolveItemVendorName, formatExactNumber } from "../utils/formatters";
+import { downloadOrOpenBlob, getPurchaserDisplayName, getCurrencySymbol, calculateTotalCargoPrice, calculateBillSlaStatus, calculateCargoTotalCartons, calculateItemCartons, isCargoMatch, reconcileCargosWithRequests, formatCancelDate, formatCancelTime, formatPunchDateTime, resolveCargoVendorName, resolveItemVendorName, formatExactNumber, getCargoUomUnit } from "../utils/formatters";
 import { uploadToCloudinary } from "../utils/upload";
 import CustomSelect from "./CustomSelect";
 import CargoDocumentModal from "./CargoDocumentModal";
@@ -879,11 +879,11 @@ export default function BundledUpcomingShipments({
                   </div>
                   <div>
                     <div style={{ color: "var(--text-muted)" }}>
-                      {cargo.cargoPriceUom === "per Pc" ? "Total Pieces:" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : "Volume (CBM):"}
+                      {cargo.cargoPriceUom === "per Pc" ? "Total Pieces:" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : cargo.cargoPriceUom === "per Carton" ? "Billing Cartons:" : "Volume (CBM):"}
                     </div>
                     <div style={{ fontWeight: 500 }}>
                       {cargo.cbmPackingList 
-                        ? `${cargo.cbmPackingList} ${cargo.cargoPriceUom === "per Pc" ? "Pcs" : cargo.cargoPriceUom === "per KG" ? "KG" : "CBM"}` 
+                        ? `${cargo.cbmPackingList} ${getCargoUomUnit(cargo.cargoPriceUom, "CBM")}` 
                         : `${cargo.totalUnits.toLocaleString()} Pcs`}
                     </div>
                   </div>
@@ -1818,11 +1818,11 @@ export function OrderInspectionModal({ order: initialOrder, cargos = [], vendors
             </div>
             <div>
               <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                {(cargo?.cargoPriceUom || order.cargoPriceUom) === "per Pc" ? "Cargo Measurement" : (cargo?.cargoPriceUom || order.cargoPriceUom) === "per KG" ? "Cargo Weight" : "Cargo Volume"}
+                {(cargo?.cargoPriceUom || order.cargoPriceUom) === "per Pc" ? "Cargo Measurement" : (cargo?.cargoPriceUom || order.cargoPriceUom) === "per KG" ? "Cargo Weight" : (cargo?.cargoPriceUom || order.cargoPriceUom) === "per Carton" ? "Cargo Cartons" : "Cargo Volume"}
               </div>
               <div style={{ fontSize: "0.9rem", fontWeight: 600, marginTop: "2px" }}>
                 {(cargo?.cbmPackingList || order.cbmPackingList) 
-                  ? `${cargo?.cbmPackingList || order.cbmPackingList} ${(cargo?.cargoPriceUom || order.cargoPriceUom) === "per Pc" ? "Pcs" : (cargo?.cargoPriceUom || order.cargoPriceUom) === "per KG" ? "KG" : "CBM"}` 
+                  ? `${cargo?.cbmPackingList || order.cbmPackingList} ${getCargoUomUnit(cargo?.cargoPriceUom || order.cargoPriceUom, "CBM")}` 
                   : "—"}
               </div>
             </div>

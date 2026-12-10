@@ -696,6 +696,30 @@ export const getCurrencySymbol = (cur) => {
   return "¥";
 };
 
+export const CARGO_UOM_OPTIONS = ["per CBM", "per Pc", "per Carton", "Flat Rate", "per KG"];
+
+export const getCargoUomUnit = (uom, cbmUnit = "CBM") => {
+  if (uom === "per Pc") return "Pcs";
+  if (uom === "per KG") return "KG";
+  if (uom === "per Carton") return "Ctns";
+  if (uom === "Flat Rate") return "";
+  return cbmUnit;
+};
+
+export const calculateCargoRateLineCost = (rate) => {
+  if (!rate) return 0;
+  const p = parseFloat(rate.price || 0);
+  if (rate.uom === "Flat Rate") return p > 0 ? p : 0;
+  const rawBasis = rate.rateBasis != null && rate.rateBasis !== ""
+    ? rate.rateBasis
+    : (rate.uom === "per Carton" ? (rate.cartons || 0) : (rate.cbm || 0));
+  const b = parseFloat(rawBasis || 0);
+  if ((rate.uom === "per CBM" || rate.uom === "per KG" || rate.uom === "per Pc" || rate.uom === "per Carton") && p > 0 && b > 0) {
+    return p * b;
+  }
+  return 0;
+};
+
 export const calculateTotalCargoPrice = (cargo, order) => {
   const c = cargo || order;
   if (!c) return 0;
@@ -709,7 +733,10 @@ export const calculateTotalCargoPrice = (cargo, order) => {
           const cost = parseFloat(r.totalCost);
           if (!isNaN(cost) && cost > 0) return acc + cost;
           const p = parseFloat(r.price || 0);
-          const b = parseFloat(r.rateBasis != null ? r.rateBasis : (r.cbm || 0));
+          const rawBasis = r.rateBasis != null && r.rateBasis !== ""
+            ? r.rateBasis
+            : (r.uom === "per Carton" ? (r.cartons || 0) : (r.cbm || 0));
+          const b = parseFloat(rawBasis || 0);
           return acc + (r.uom === "Flat Rate" ? p : (p * b));
         }, 0);
         if (sum > 0) return sum;
@@ -719,17 +746,10 @@ export const calculateTotalCargoPrice = (cargo, order) => {
 
   const rate = parseFloat(c.cargoPrice || 0);
   const uom = c.cargoPriceUom || "";
-  const basis = parseFloat(c.cbmPackingList || 0);
+  const basis = parseFloat(c.cbmPackingList || (uom === "per Carton" ? (c.totalCartons || 0) : 0));
   const stored = parseFloat(c.totalCargoPrice);
 
-  if (uom === "per CBM" || uom === "per KG") {
-    if (rate > 0 && basis > 0) {
-      if (isNaN(stored) || !stored || stored === rate) {
-        return rate * basis;
-      }
-      return stored;
-    }
-  } else if (uom === "per Pc") {
+  if (uom === "per CBM" || uom === "per KG" || uom === "per Pc" || uom === "per Carton") {
     if (rate > 0 && basis > 0) {
       if (isNaN(stored) || !stored || stored === rate) {
         return rate * basis;
@@ -759,7 +779,11 @@ export const getCargoRates = (cargo) => {
           cartons: r.cartons != null && r.cartons !== "" ? (parseInt(r.cartons, 10) || 0) : "",
           uom: r.uom || "per CBM",
           price: r.price != null && r.price !== "" ? parseFloat(r.price) : "",
-          rateBasis: r.rateBasis != null && r.rateBasis !== "" ? parseFloat(r.rateBasis) : (r.cbm != null ? parseFloat(r.cbm) : ""),
+          rateBasis: r.rateBasis != null && r.rateBasis !== ""
+            ? parseFloat(r.rateBasis)
+            : (r.uom === "per Carton" && r.cartons != null && r.cartons !== ""
+              ? parseFloat(r.cartons)
+              : (r.cbm != null ? parseFloat(r.cbm) : "")),
           totalCost: parseFloat(r.totalCost) || 0
         }));
       }
@@ -774,7 +798,9 @@ export const getCargoRates = (cargo) => {
       cartons: cargo.totalCartons != null ? cargo.totalCartons : "",
       uom: cargo.cargoPriceUom || "per CBM",
       price: cargo.cargoPrice != null ? cargo.cargoPrice : "",
-      rateBasis: cargo.cbmPackingList != null ? cargo.cbmPackingList : "",
+      rateBasis: cargo.cbmPackingList != null && cargo.cbmPackingList !== ""
+        ? cargo.cbmPackingList
+        : (cargo.cargoPriceUom === "per Carton" && cargo.totalCartons != null ? cargo.totalCartons : ""),
       totalCost: calculateTotalCargoPrice(cargo)
     }];
   }

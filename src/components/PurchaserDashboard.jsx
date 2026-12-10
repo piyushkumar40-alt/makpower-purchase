@@ -10,7 +10,7 @@ import ItemCatalogPanel from "./ItemCatalogPanel";
 import AuditLogsPanel from "./AuditLogsPanel";
 import CapitalPipelineStudio from "./CapitalPipelineStudio";
 import { QuickCreateVendorModal, QuickCreateCargoCompanyModal } from "./QuickCreateModals";
-import { downloadCsv, downloadExcelOrCsv, parseFlexibleDate, getDateVariants, cleanCategoryName, isRequestForUser, isVendorForUser, getPurchaserDisplayName, downloadOrOpenBlob, calculateTotalCargoPrice, calculateCargoTotalCartons, calculateItemCartons, calculateDefaultCargoEta, formatCancelDate, formatCancelTime, parsePastedPriceLine, isModelMatch, isCargoMatch, reconcileCargosWithRequests, getOfficialPurchasersList, getCargoRates, resolveCargoVendorName, resolveItemVendor, resolveItemVendorName } from "../utils/formatters";
+import { downloadCsv, downloadExcelOrCsv, parseFlexibleDate, getDateVariants, cleanCategoryName, isRequestForUser, isVendorForUser, getPurchaserDisplayName, downloadOrOpenBlob, calculateTotalCargoPrice, calculateCargoTotalCartons, calculateItemCartons, calculateDefaultCargoEta, formatCancelDate, formatCancelTime, parsePastedPriceLine, isModelMatch, isCargoMatch, reconcileCargosWithRequests, getOfficialPurchasersList, getCargoRates, resolveCargoVendorName, resolveItemVendor, resolveItemVendorName, CARGO_UOM_OPTIONS, calculateCargoRateLineCost, getCargoUomUnit } from "../utils/formatters";
 import { useModalEscape, pushBackHandler } from "../utils/useModalEscape";
 import MasterOrderTracker from "./MasterOrderTracker";
 import VendorTransferModal from "./VendorTransferModal";
@@ -6489,8 +6489,8 @@ export default function PurchaserDashboard({
                           </div>
                         </div>
                         <div>
-                          <div style={{ color: "var(--text-muted)" }}>{cargo.cargoPriceUom === "per Pc" ? "Billing Qty (Pcs):" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : "Volume (CBM):"}</div>
-                          <div style={{ fontWeight: 500 }}>{cargo.cbmPackingList ? `${cargo.cbmPackingList} ${cargo.cargoPriceUom === "per Pc" ? "Pcs" : cargo.cargoPriceUom === "per KG" ? "KG" : "CBM"}` : "—"}</div>
+                          <div style={{ color: "var(--text-muted)" }}>{cargo.cargoPriceUom === "per Pc" ? "Billing Qty (Pcs):" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : cargo.cargoPriceUom === "per Carton" ? "Billing Cartons:" : "Volume (CBM):"}</div>
+                          <div style={{ fontWeight: 500 }}>{cargo.cbmPackingList ? `${cargo.cbmPackingList} ${getCargoUomUnit(cargo.cargoPriceUom, "CBM")}` : "—"}</div>
                         </div>
                         <div>
                           <div style={{ color: "var(--text-muted)" }}>Total Cartons:</div>
@@ -8448,7 +8448,7 @@ function ViewRequestModal({ request, vendors, cargos, cargoCompanies = [], purch
                 <div className="details-term">Cargo Order Date:</div><div className="details-def">{cargo.cargoOrderDate || "—"}</div>
                 <div className="details-term">Cargo Detail:</div><div className="details-def">{cargo.cargoDetail || "—"}</div>
                 <div className="details-term">Cargo Cost:</div><div className="details-def">{cargo.cargoPrice ? `${getCurrencySymbol(cargo.currency)}${cargo.cargoPrice} (${cargo.cargoPriceUom || "Total"})` : "—"}</div>
-                <div className="details-term">{cargo.cargoPriceUom === "per Pc" ? "Total Pieces:" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : "Volume (CBM):"}</div><div className="details-def">{cargo.cbmPackingList ? `${cargo.cbmPackingList} ${cargo.cargoPriceUom === "per Pc" ? "Pcs" : cargo.cargoPriceUom === "per KG" ? "KG" : "CBM"}` : "—"}</div>
+                <div className="details-term">{cargo.cargoPriceUom === "per Pc" ? "Total Pieces:" : cargo.cargoPriceUom === "per KG" ? "Weight (KG):" : cargo.cargoPriceUom === "per Carton" ? "Billing Cartons:" : "Volume (CBM):"}</div><div className="details-def">{cargo.cbmPackingList ? `${cargo.cbmPackingList} ${getCargoUomUnit(cargo.cargoPriceUom, "CBM")}` : "—"}</div>
                 <div className="details-term">Total Cargo Cartons:</div><div className="details-def" style={{ fontWeight: 700, color: "var(--warning, #f59e0b)" }}>📦 {calculateCargoTotalCartons(cargo, requests)} Cartons</div>
                 <div className="details-term">Total Cargo Price:</div><div className="details-def">{calculateTotalCargoPrice(cargo) ? `${getCurrencySymbol(cargo.currency)}${Number(calculateTotalCargoPrice(cargo)).toLocaleString()}` : "—"}</div>
                 <div className="details-term">Transport Mode:</div><div className="details-def" style={{ fontWeight: 600 }}>{cargo.modeOfTransport || "—"}</div>
@@ -10109,15 +10109,7 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
   const totalPickedQty = Object.values(itemPickedQtyMap).reduce((sum, q) => sum + (parseFloat(q) || 0), 0);
 
   // Helper to calculate cost for a single rate line
-  const calcRateCost = (rate) => {
-    const p = parseFloat(rate.price || 0);
-    const b = parseFloat(rate.rateBasis || 0);
-    if (rate.uom === "Flat Rate") return p;
-    if ((rate.uom === "per CBM" || rate.uom === "per KG" || rate.uom === "per Pc") && p > 0 && b > 0) {
-      return p * b;
-    }
-    return 0;
-  };
+  const calcRateCost = calculateCargoRateLineCost;
 
   const ratesTotalCartons = cargoRates.reduce((sum, r) => sum + (parseInt(r.cartons, 10) || 0), 0);
   const totalCargoPrice = cargoRates.reduce((sum, r) => sum + calcRateCost(r), 0);
@@ -10149,6 +10141,10 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
       const updated = { ...r, [field]: value };
       if (field === "uom" && value === "per Pc" && !updated.rateBasis && totalPickedQty > 0) {
         updated.rateBasis = totalPickedQty;
+      } else if (field === "uom" && value === "per Carton" && updated.cartons) {
+        updated.rateBasis = updated.cartons;
+      } else if (field === "cartons" && updated.uom === "per Carton") {
+        updated.rateBasis = value;
       }
       updated.totalCost = calcRateCost(updated);
       return updated;
@@ -10206,7 +10202,7 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
       typeName: r.typeName?.trim() || `Cargo Type ${idx + 1}`,
       cartons: parseInt(r.cartons, 10) || 0,
       price: parseFloat(r.price || 0),
-      rateBasis: parseFloat(r.rateBasis || 0),
+      rateBasis: r.uom === "per Carton" ? parseFloat(r.rateBasis || r.cartons || 0) : parseFloat(r.rateBasis || 0),
       totalCost: calcRateCost(r)
     }));
 
@@ -10594,10 +10590,9 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
                           value={rate.uom}
                           onChange={e => handleUpdateRate(rate.id, "uom", e.target.value)}
                         >
-                          <option value="per CBM">per CBM</option>
-                          <option value="per Pc">per Pc</option>
-                          <option value="Flat Rate">Flat Rate</option>
-                          <option value="per KG">per KG</option>
+                          {CARGO_UOM_OPTIONS.map(uomOpt => (
+                            <option key={uomOpt} value={uomOpt}>{uomOpt}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -10621,7 +10616,7 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
                       {/* Measurement / Basis */}
                       <div>
                         <label style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 600, display: "block", marginBottom: "3px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {rate.uom === "per CBM" ? "CBM (m³)" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "Weight (KG)" : "Basis (1)"}
+                          {rate.uom === "per CBM" ? "CBM (m³)" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "Weight (KG)" : rate.uom === "per Carton" ? "Cartons" : "Basis (1)"}
                         </label>
                         <input
                           type="number"
@@ -10629,7 +10624,7 @@ function CreateCargoModal({ vendorId, vendorName, selectedIds, requests, cargos 
                           step="any"
                           className="form-control"
                           style={{ fontSize: "0.82rem", padding: "5px 8px" }}
-                          placeholder={rate.uom === "per CBM" ? "Vol m³" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "KG" : "Flat"}
+                          placeholder={rate.uom === "per CBM" ? "Vol m³" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "KG" : rate.uom === "per Carton" ? "Ctns" : "Flat"}
                           disabled={rate.uom === "Flat Rate"}
                           value={rate.uom === "Flat Rate" ? "" : rate.rateBasis}
                           onChange={e => handleUpdateRate(rate.id, "rateBasis", e.target.value)}
@@ -10880,15 +10875,7 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
   const totalItemPieces = cargoItems.reduce((sum, r) => sum + (parseFloat(r.vendorOrderQuantity || r.orderQuantity || 0)), 0);
   const totalCartons = calculateCargoTotalCartons(cargo, requests);
 
-  const calcRateCost = (rate) => {
-    const p = parseFloat(rate.price || 0);
-    const b = parseFloat(rate.rateBasis || 0);
-    if (rate.uom === "Flat Rate") return p;
-    if ((rate.uom === "per CBM" || rate.uom === "per KG" || rate.uom === "per Pc") && p > 0 && b > 0) {
-      return p * b;
-    }
-    return 0;
-  };
+  const calcRateCost = calculateCargoRateLineCost;
 
   const ratesTotalCartons = cargoRates.reduce((sum, r) => sum + (parseInt(r.cartons, 10) || 0), 0);
   const totalCargoPrice = cargoRates.reduce((sum, r) => sum + calcRateCost(r), 0);
@@ -10920,6 +10907,10 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
       const updated = { ...r, [field]: value };
       if (field === "uom" && value === "per Pc" && !updated.rateBasis && totalItemPieces > 0) {
         updated.rateBasis = totalItemPieces;
+      } else if (field === "uom" && value === "per Carton" && updated.cartons) {
+        updated.rateBasis = updated.cartons;
+      } else if (field === "cartons" && updated.uom === "per Carton") {
+        updated.rateBasis = value;
       }
       updated.totalCost = calcRateCost(updated);
       return updated;
@@ -10952,7 +10943,7 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
       typeName: r.typeName?.trim() || `Cargo Type ${idx + 1}`,
       cartons: parseInt(r.cartons, 10) || 0,
       price: parseFloat(r.price || 0),
-      rateBasis: parseFloat(r.rateBasis || 0),
+      rateBasis: r.uom === "per Carton" ? parseFloat(r.rateBasis || r.cartons || 0) : parseFloat(r.rateBasis || 0),
       totalCost: calcRateCost(r)
     }));
 
@@ -11323,10 +11314,9 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
                           value={rate.uom}
                           onChange={e => handleUpdateRate(rate.id, "uom", e.target.value)}
                         >
-                          <option value="per CBM">per CBM</option>
-                          <option value="per Pc">per Pc</option>
-                          <option value="Flat Rate">Flat Rate</option>
-                          <option value="per KG">per KG</option>
+                          {CARGO_UOM_OPTIONS.map(uomOpt => (
+                            <option key={uomOpt} value={uomOpt}>{uomOpt}</option>
+                          ))}
                         </select>
                       </div>
 
@@ -11350,7 +11340,7 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
                       {/* Measurement / Basis */}
                       <div>
                         <label style={{ fontSize: "0.72rem", color: "var(--text-muted)", fontWeight: 600, display: "block", marginBottom: "3px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {rate.uom === "per CBM" ? "CBM (m³)" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "Weight (KG)" : "Basis (1)"}
+                          {rate.uom === "per CBM" ? "CBM (m³)" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "Weight (KG)" : rate.uom === "per Carton" ? "Cartons" : "Basis (1)"}
                         </label>
                         <input
                           type="number"
@@ -11358,7 +11348,7 @@ export function EditCargoModal({ cargo, cargos = [], requests = [], cargoCompani
                           step="any"
                           className="form-control"
                           style={{ fontSize: "0.82rem", padding: "5px 8px" }}
-                          placeholder={rate.uom === "per CBM" ? "Vol m³" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "KG" : "Flat"}
+                          placeholder={rate.uom === "per CBM" ? "Vol m³" : rate.uom === "per Pc" ? "Pcs" : rate.uom === "per KG" ? "KG" : rate.uom === "per Carton" ? "Ctns" : "Flat"}
                           disabled={rate.uom === "Flat Rate"}
                           value={rate.uom === "Flat Rate" ? "" : rate.rateBasis}
                           onChange={e => handleUpdateRate(rate.id, "rateBasis", e.target.value)}
@@ -13280,7 +13270,7 @@ export function CargoCompanyDetailModal({
                         <td style={{ fontWeight: 600 }}>{c.id}</td>
                         <td>{c.cargoShippingDate || "—"}</td>
                         <td>{c.cargoEta || "—"}</td>
-                        <td>{c.cbmPackingList ? `${c.cbmPackingList} ${c.cargoPriceUom === "per Pc" ? "Pcs" : c.cargoPriceUom === "per KG" ? "KG" : "CBM"}` : "—"}</td>
+                        <td>{c.cbmPackingList ? `${c.cbmPackingList} ${getCargoUomUnit(c.cargoPriceUom, "CBM")}` : "—"}</td>
                         <td>{c.modeOfTransport || "—"}</td>
                         <td>{getCurrencySymbol(c.currency)}{Number(calculateTotalCargoPrice(c) || 0).toLocaleString()}</td>
                         <td>{cargoItems.length} items</td>

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { getCargoRates, getCurrencySymbol, calculateCargoTotalCartons, calculateTotalCargoPrice, formatExactNumber } from "../utils/formatters";
+import { getCargoRates, getCurrencySymbol, calculateCargoTotalCartons, calculateTotalCargoPrice, formatExactNumber, getCargoUomUnit } from "../utils/formatters";
 import { Package, Layers, ChevronDown, ChevronUp } from "lucide-react";
 
 export default function CargoRatesBreakdown({ cargo, compact = false, collapsible = false, defaultExpanded = true, showTitle = true, preserveExactDecimals = false }) {
@@ -133,9 +133,14 @@ export default function CargoRatesBreakdown({ cargo, compact = false, collapsibl
                     {curSymbol}{r.price != null && r.price !== "" ? r.price : "—"}
                   </td>
                   <td style={{ padding: "7px 8px", color: "var(--text-muted)" }}>
-                    {r.rateBasis ? (
-                      `${r.rateBasis} ${r.uom === "per CBM" ? "m³" : r.uom === "per Pc" ? "Pcs" : r.uom === "per KG" ? "KG" : ""}`
-                    ) : (r.uom === "Flat Rate" ? "Fixed Freight" : "—")}
+                    {(() => {
+                      const basisVal = r.rateBasis || (r.uom === "per Carton" ? r.cartons : "");
+                      if (basisVal) {
+                        const unitSuffix = getCargoUomUnit(r.uom, "m³");
+                        return unitSuffix ? `${basisVal} ${unitSuffix}` : `${basisVal}`;
+                      }
+                      return r.uom === "Flat Rate" ? "Fixed Freight" : "—";
+                    })()}
                   </td>
                   <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#10b981", fontSize: "0.85rem" }}>
                     {curSymbol}{preserveExactDecimals ? formatExactNumber(r.totalCost || 0) : Number(r.totalCost || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
