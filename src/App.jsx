@@ -255,8 +255,50 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState(() => {
     const saved = localStorage.getItem("makpower_current_user");
-    return saved ? JSON.parse(saved) : null;
+    if (!saved) return null;
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed && (parsed.role === "return_dept" || parsed.isReturnSystemUser)) {
+        if (parsed.name === "Return Department") parsed.name = "Arvind";
+        if (parsed.email === "return_dept" || parsed.email === "rejection_dept") {
+          parsed.email = parsed.role === "return_dept" ? "return@makpowerindia.com" : "rejection@makpowerindia.com";
+        }
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
   });
+
+  // Sync isolated Return System user profile (name, email, phone) from DB on mount
+  useEffect(() => {
+    if (!currentUser || !isReturnSystemAccount(currentUser)) return;
+    const token = currentUser.returnToken || localStorage.getItem("ret_sys_token");
+    if (!token) return;
+    let cancelled = false;
+    fetch("/api/returns/auth/me", {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (cancelled || !data?.success || !data.user) return;
+        setCurrentUser(prev => {
+          if (!prev || prev.id !== data.user.id) return prev;
+          const synced = {
+            ...prev,
+            name: data.user.name || prev.name,
+            email: data.user.email || (prev.email !== "return_dept" && prev.email !== "rejection_dept" ? prev.email : ""),
+            phone: data.user.phone ?? prev.phone ?? "",
+            designation: data.user.designation || prev.designation
+          };
+          localStorage.setItem("makpower_current_user", JSON.stringify(synced));
+          localStorage.setItem("ret_sys_user", JSON.stringify(data.user));
+          return synced;
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [currentUser?.id]);
 
   // Password Update Modal & Weak Password Prompt States
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -2261,8 +2303,9 @@ export default function App() {
           const returnUserObj = {
             ...retData.user,
             role: retData.user.department,
-            email: retData.user.email || retData.user.username,
-            designation: retData.user.department === "return_dept" ? "Return Department" : "Rejection Department",
+            email: retData.user.email || "",
+            designation: retData.user.designation || (retData.user.department === "return_dept" ? "Return Department" : "Rejection Department"),
+            phone: retData.user.phone || "",
             returnToken: retData.token,
             isReturnSystemUser: true
           };
@@ -3181,6 +3224,38 @@ const cancelRequests = async (requestIds, reason = "") => {
     if (finalFields.name) {
       finalFields.name = sanitizeUserName(finalFields.name);
     }
+
+    if (currentUser && isReturnSystemAccount(currentUser) && currentUser.id === userId) {
+      const token = currentUser.returnToken || localStorage.getItem("ret_sys_token") || "";
+      const res = await fetch("/api/returns/auth/profile", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          name: finalFields.name,
+          phone: finalFields.phone
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update profile.");
+      }
+      const updatedUser = {
+        ...currentUser,
+        name: data.user?.name || finalFields.name || currentUser.name,
+        phone: data.user?.phone ?? finalFields.phone ?? currentUser.phone ?? "",
+        email: data.user?.email || currentUser.email
+      };
+      setCurrentUser(updatedUser);
+      localStorage.setItem("makpower_current_user", JSON.stringify(updatedUser));
+      if (data.user) {
+        localStorage.setItem("ret_sys_user", JSON.stringify(data.user));
+      }
+      return { success: true };
+    }
+
     await postData("/api/users/update", { id: userId, updates: finalFields });
     
     // Update active users state
@@ -4741,7 +4816,7 @@ const cancelRequests = async (requestIds, reason = "") => {
                     {currentUser.role === "superadmin" ? "Admin" : currentUser.name}
                   </span>
                   <span style={{ fontSize: "0.64rem", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                    ({currentUser.role === "rahul" ? "Accts" : currentUser.role === "nitin" ? "PACKING" : (currentUser.role?.toUpperCase() || "STAFF")})
+                    ({currentUser.role === "rahul" ? "Accts" : currentUser.role === "nitin" ? "PACKING" : currentUser.role === "return_dept" ? "Return Department" : currentUser.role === "rejection_dept" ? "Rejection Store" : (currentUser.role?.toUpperCase() || "STAFF")})
                   </span>
                 </div>
                 <button 

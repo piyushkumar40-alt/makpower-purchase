@@ -370,7 +370,7 @@ export default function RejectionDepartmentView({
                   <th>Items / Total Qty</th>
                   <th>Fresh / Damage</th>
                   <th>{activeTab === "pending" ? "Final Submitted At" : "Taken In At"}</th>
-                  <th style={{ textAlign: "right" }}>Action</th>
+                  <th style={{ textAlign: "right", whiteSpace: "nowrap", width: "1%" }}>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -415,14 +415,14 @@ export default function RejectionDepartmentView({
                             ? (b.submittedAt ? new Date(b.submittedAt).toLocaleString() : "—")
                             : (b.takenInAt ? new Date(b.takenInAt).toLocaleString() : "—")}
                         </td>
-                        <td style={{ textAlign: "right" }}>
-                          <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap", verticalAlign: "middle" }}>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "nowrap", justifyContent: "flex-end", whiteSpace: "nowrap" }}>
                             <button
                               type="button"
                               className="btn btn-sm btn-secondary"
                               onClick={() => downloadReturnBatchPdf(b)}
                               title="Download PDF"
-                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700, padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                             >
                               <FileDown size={13} /> PDF
                             </button>
@@ -431,6 +431,7 @@ export default function RejectionDepartmentView({
                                 type="button"
                                 className="btn btn-sm btn-primary"
                                 onClick={() => handleOpenInspect(b)}
+                                style={{ padding: "5px 10px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                               >
                                 <PackageCheck size={14} /> Inspect & Take In
                               </button>
@@ -439,6 +440,7 @@ export default function RejectionDepartmentView({
                                 type="button"
                                 className="btn btn-sm btn-secondary"
                                 onClick={() => handleOpenInspect(b)}
+                                style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                               >
                                 <Eye size={14} /> View Details
                               </button>

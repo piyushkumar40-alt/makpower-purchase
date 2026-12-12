@@ -118,7 +118,7 @@ export function getDefaultReturnUsers() {
       id: "ret-u-return",
       username: "return_dept",
       email: "return@makpowerindia.com",
-      name: "Return Department",
+      name: "Arvind",
       department: "return_dept",
       designation: "Return Department",
       phone: "",
@@ -157,6 +157,10 @@ export function ensureLocalReturnData(data) {
         data.returnUsers.push(defUser);
         changed = true;
       } else {
+        if (existing.id === "ret-u-return" && existing.name === "Return Department") {
+          existing.name = defUser.name;
+          changed = true;
+        }
         if (!existing.email) { existing.email = defUser.email; changed = true; }
         if (!existing.designation) { existing.designation = defUser.designation; changed = true; }
         if (!existing.passwordEnc && existing.id === defUser.id) { existing.passwordEnc = defUser.passwordEnc; changed = true; }
@@ -247,6 +251,7 @@ export async function setupReturnSystemPg(pool) {
         `INSERT INTO return_users ("id", "username", "email", "name", "department", "designation", "phone", "passwordHash", "passwordEnc", "status", "createdAt", "updatedAt")
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT ("id") DO UPDATE SET
+           "name" = CASE WHEN return_users."id" = 'ret-u-return' AND return_users."name" = 'Return Department' THEN EXCLUDED."name" ELSE return_users."name" END,
            "email" = COALESCE(NULLIF(return_users."email", ''), EXCLUDED."email"),
            "designation" = COALESCE(NULLIF(return_users."designation", ''), EXCLUDED."designation"),
            "passwordEnc" = COALESCE(NULLIF(return_users."passwordEnc", ''), EXCLUDED."passwordEnc")`,
@@ -365,8 +370,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         req.returnUser = {
           id: user.id,
           username: user.username,
+          email: user.email || "",
           name: user.name,
           department: user.department,
+          designation: user.designation || (user.department === "return_dept" ? "Return Department" : "Rejection Department"),
+          phone: user.phone || "",
           isSuperAdmin: false
         };
         return next();
@@ -677,8 +685,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         user: {
           id: user.id,
           username: user.username,
+          email: user.email || "",
           name: user.name,
-          department: user.department
+          department: user.department,
+          designation: user.designation || (user.department === "return_dept" ? "Return Department" : "Rejection Department"),
+          phone: user.phone || ""
         }
       });
     } catch (err) {
@@ -691,6 +702,59 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
   router.get("/auth/me", requireReturnAuth, (req, res) => {
     res.json({ success: true, user: req.returnUser });
   });
+
+  // 2b. PUT / POST /api/returns/auth/profile - Allow Return/Rejection user to update their name & phone
+  async function handleUpdateOwnProfile(req, res) {
+    try {
+      if (!req.returnUser || req.returnUser.isSuperAdmin) {
+        return res.status(400).json({ success: false, error: "Profile update is only for Return System accounts." });
+      }
+      const existing = await findUserById(req.returnUser.id);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: "User account not found." });
+      }
+      const { name, phone } = req.body || {};
+      const nextName = name !== undefined ? String(name).trim() : existing.name;
+      const nextPhone = phone !== undefined ? String(phone).trim() : (existing.phone || "");
+      if (!nextName) {
+        return res.status(400).json({ success: false, error: "Name cannot be empty." });
+      }
+      const now = new Date().toISOString();
+      if (isPg()) {
+        await getPool().query(
+          `UPDATE return_users SET "name" = $1, "phone" = $2, "updatedAt" = $3 WHERE "id" = $4`,
+          [nextName, nextPhone, now, existing.id]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const target = data.returnUsers.find(u => u.id === existing.id);
+        if (target) {
+          target.name = nextName;
+          target.phone = nextPhone;
+          target.updatedAt = now;
+        }
+        writeLocalJson(data);
+      }
+      res.json({
+        success: true,
+        user: {
+          id: existing.id,
+          username: existing.username,
+          email: existing.email || "",
+          name: nextName,
+          department: existing.department,
+          designation: existing.designation || (existing.department === "return_dept" ? "Return Department" : "Rejection Department"),
+          phone: nextPhone
+        }
+      });
+    } catch (err) {
+      console.error("PUT /api/returns/auth/profile error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update profile." });
+    }
+  }
+  router.put("/auth/profile", requireReturnAuth, handleUpdateOwnProfile);
+  router.post("/auth/profile", requireReturnAuth, handleUpdateOwnProfile);
 
   // 3. POST /api/returns/auth/change-password
   router.post("/auth/change-password", requireReturnAuth, async (req, res) => {

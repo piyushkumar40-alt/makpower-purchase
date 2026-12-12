@@ -226,9 +226,6 @@ export default function ReturnRejectionWorkspace({
                 </span>
               )}
             </h2>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-              Separate tables (`return_batches`, `return_batch_items`) • Party &amp; Item masters from existing DB • Zero impact on main system speed
-            </div>
           </div>
         </div>
 

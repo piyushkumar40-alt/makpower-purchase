@@ -684,9 +684,6 @@ export default function ReturnDepartmentView({
                 <div style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--primary)" }}>
                   Add Opened / Checked Items
                 </div>
-                <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                  Drafts have a <strong>5-day limit</strong> from Receive Date to clear and Final Submit.
-                </div>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
@@ -1018,12 +1015,8 @@ export default function ReturnDepartmentView({
         </div>
 
         <div
-          className="metric-card"
+          className={`metric-card ${stats.overdueDraftCount > 0 ? "glow-danger-card" : "glow-emerald-card"}`}
           onClick={() => setStatusTab("overdue")}
-          style={{
-            border: stats.overdueDraftCount > 0 ? "1px solid rgba(239, 68, 68, 0.55)" : "1px solid var(--border-glass)",
-            background: stats.overdueDraftCount > 0 ? "rgba(239, 68, 68, 0.08)" : undefined
-          }}
         >
           <div>
             <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Draft Pendency (&gt;5d)</div>
@@ -1131,7 +1124,7 @@ export default function ReturnDepartmentView({
                   <th>Items / Qty</th>
                   <th>Status</th>
                   <th>Pendency (5-Day SLA)</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
+                  <th style={{ textAlign: "right", whiteSpace: "nowrap", width: "1%" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1216,14 +1209,14 @@ export default function ReturnDepartmentView({
                             </span>
                           )}
                         </td>
-                        <td style={{ textAlign: "right" }}>
-                          <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap", verticalAlign: "middle" }}>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "nowrap", justifyContent: "flex-end", whiteSpace: "nowrap" }}>
                             <button
                               type="button"
                               className="btn btn-sm btn-secondary"
                               onClick={() => downloadReturnBatchPdf(b)}
                               title="Download PDF in standard format"
-                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700, padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                             >
                               <FileDown size={13} /> PDF
                             </button>
@@ -1234,6 +1227,7 @@ export default function ReturnDepartmentView({
                                   className="btn btn-sm btn-secondary"
                                   onClick={() => handleOpenDraftForEdit(b)}
                                   title="Open draft and add more items"
+                                  style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                                 >
                                   <Edit3 size={13} /> Open / Add Items
                                 </button>
@@ -1243,13 +1237,14 @@ export default function ReturnDepartmentView({
                                   disabled={b.totalItemsCount === 0}
                                   onClick={() => setConfirmSubmitModal({ mode: "existing", batch: b })}
                                   title={b.totalItemsCount === 0 ? "Add at least 1 item first" : "Final Submit to Store"}
+                                  style={{ padding: "5px 10px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                                 >
                                   <Send size={13} /> Final Submit
                                 </button>
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-secondary"
-                                  style={{ color: "#ef4444" }}
+                                  style={{ color: "#ef4444", padding: "5px 8px", whiteSpace: "nowrap" }}
                                   onClick={async () => {
                                     if (window.confirm(`Delete draft for Replacement #${b.replacementNo}?`)) {
                                       await onDeleteBatch(b.id);
@@ -1266,6 +1261,7 @@ export default function ReturnDepartmentView({
                                 type="button"
                                 className="btn btn-sm btn-secondary"
                                 onClick={() => toggleExpand(b.id)}
+                                style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                               >
                                 {isExpanded ? "Hide Items" : "View Items"}
                               </button>

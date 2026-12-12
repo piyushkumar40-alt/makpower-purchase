@@ -28,6 +28,7 @@ export function UserProfileModal({
 }) {
   useModalEscape(onClose, isOpen);
 
+  const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
@@ -35,6 +36,7 @@ export function UserProfileModal({
 
   useEffect(() => {
     if (currentUser) {
+      setName(currentUser.name || "");
       setPhone(currentUser.phone || "");
       setSuccessMsg("");
       setErrorMsg("");
@@ -43,23 +45,35 @@ export function UserProfileModal({
 
   if (!isOpen || !currentUser) return null;
 
-  const handleSavePhone = async (e) => {
+  const displayEmail =
+    currentUser.email &&
+    currentUser.email !== "return_dept" &&
+    currentUser.email !== "rejection_dept"
+      ? currentUser.email
+      : "";
+
+  const handleSaveProfile = async (e) => {
     e.preventDefault();
     setErrorMsg("");
     setSuccessMsg("");
 
+    const cleanName = name.trim();
     const cleanPhone = phone.trim();
+    if (!cleanName) {
+      setErrorMsg("Please enter your name.");
+      return;
+    }
     setIsSaving(true);
     try {
       if (onUpdateUserInfo) {
-        await onUpdateUserInfo(currentUser.id, { phone: cleanPhone });
+        await onUpdateUserInfo(currentUser.id, { name: cleanName, phone: cleanPhone });
       }
-      setSuccessMsg("Phone number updated successfully!");
+      setSuccessMsg("Profile updated successfully!");
       setTimeout(() => {
         setSuccessMsg("");
       }, 3000);
     } catch (err) {
-      setErrorMsg("Failed to update phone number. Please try again.");
+      setErrorMsg(err?.message || "Failed to update profile. Please try again.");
     } finally {
       setIsSaving(false);
     }
@@ -76,6 +90,8 @@ export function UserProfileModal({
     if (role === "tsm") return "Territory Sales Manager (TSM)";
     if (role === "rsm") return "Regional Sales Manager (RSM)";
     if (role === "purchase_manager") return "Purchase Manager";
+    if (role === "return_dept") return "Return Department";
+    if (role === "rejection_dept") return "Rejection Store";
     return currentUser.designation || "Purchaser";
   };
 
@@ -194,9 +210,11 @@ export function UserProfileModal({
               <div style={{ fontWeight: 700, fontSize: "1rem", color: "var(--text-main)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {currentUser.name}
               </div>
-              <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {currentUser.email}
-              </div>
+              {displayEmail && (
+                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {displayEmail}
+                </div>
+              )}
               <div style={{ marginTop: "6px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
                 <span 
                   className="badge" 
@@ -262,8 +280,40 @@ export function UserProfileModal({
             </div>
           )}
 
-          {/* Phone Number Form */}
-          <form onSubmit={handleSavePhone}>
+          {/* Name & Phone Number Form */}
+          <form onSubmit={handleSaveProfile}>
+            <div className="form-group" style={{ marginBottom: "14px" }}>
+              <label className="form-label" style={{ fontSize: "0.82rem", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+                <User size={14} style={{ color: "var(--primary)" }} /> Your Name
+              </label>
+              <div style={{ position: "relative" }}>
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="Enter your name"
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  style={{
+                    padding: "9px 12px 9px 38px",
+                    fontSize: "0.9rem",
+                    borderRadius: "8px",
+                    background: "rgba(15, 23, 42, 0.6)",
+                    border: "1px solid var(--border-glass)"
+                  }}
+                />
+                <User
+                  size={16}
+                  style={{
+                    position: "absolute",
+                    left: "12px",
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    color: "var(--text-muted)"
+                  }}
+                />
+              </div>
+            </div>
+
             <div className="form-group" style={{ marginBottom: "16px" }}>
               <label className="form-label" style={{ fontSize: "0.82rem", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
                 <Phone size={14} style={{ color: "var(--primary)" }} /> Mobile / Phone Number
@@ -342,7 +392,7 @@ export function UserProfileModal({
                     gap: "6px"
                   }}
                 >
-                  {isSaving ? "Saving..." : <><Check size={14} /> Save Phone</>}
+                  {isSaving ? "Saving..." : <><Check size={14} /> Save Profile</>}
                 </button>
               </div>
             </div>

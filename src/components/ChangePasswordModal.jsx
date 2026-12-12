@@ -246,7 +246,7 @@ export default function ChangePasswordModal({
             <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "4px", lineHeight: 1.4 }}>
               {isWeakAlertMode
                 ? "Your account is currently using a common or weak password (e.g. 112233). Google Chrome and security standards recommend updating it to protect your data."
-                : `Update login password for ${currentUser.name || currentUser.email} (${currentUser.role?.toUpperCase()}).`}
+                : `Update login password for ${currentUser.name || currentUser.email} (${currentUser.role === "return_dept" ? "Return Department" : currentUser.role === "rejection_dept" ? "Rejection Store" : (currentUser.role?.toUpperCase() || "STAFF")}).`}
             </div>
           </div>
         </div>
