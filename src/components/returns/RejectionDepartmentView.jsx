@@ -1,8 +1,9 @@
 import React, { useState, useMemo } from "react";
 import {
   CheckCircle2, Clock, PackageCheck, Search, Download, ChevronDown,
-  ChevronRight, Layers, RefreshCw, AlertTriangle, Eye, X, FileText
+  ChevronRight, Layers, RefreshCw, AlertTriangle, Eye, X, FileText, FileDown
 } from "lucide-react";
+import { downloadReturnBatchPdf } from "./returnPdfExport";
 
 function getTodayDateStr() {
   const d = new Date();
@@ -415,23 +416,34 @@ export default function RejectionDepartmentView({
                             : (b.takenInAt ? new Date(b.takenInAt).toLocaleString() : "—")}
                         </td>
                         <td style={{ textAlign: "right" }}>
-                          {b.status === "submitted" ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary"
-                              onClick={() => handleOpenInspect(b)}
-                            >
-                              <PackageCheck size={14} /> Inspect & Take In
-                            </button>
-                          ) : (
+                          <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                             <button
                               type="button"
                               className="btn btn-sm btn-secondary"
-                              onClick={() => handleOpenInspect(b)}
+                              onClick={() => downloadReturnBatchPdf(b)}
+                              title="Download PDF"
+                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
                             >
-                              <Eye size={14} /> View Details
+                              <FileDown size={13} /> PDF
                             </button>
-                          )}
+                            {b.status === "submitted" ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                onClick={() => handleOpenInspect(b)}
+                              >
+                                <PackageCheck size={14} /> Inspect & Take In
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                onClick={() => handleOpenInspect(b)}
+                              >
+                                <Eye size={14} /> View Details
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       {isExpanded && (
@@ -587,13 +599,23 @@ export default function RejectionDepartmentView({
                     onChange={e => setStoreRemarks(e.target.value)}
                   />
                 </div>
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-                  <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)} disabled={submittingTakeIn}>
-                    Cancel
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => downloadReturnBatchPdf(inspectBatch)}
+                    style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                  >
+                    <FileDown size={16} /> Download PDF
                   </button>
-                  <button type="button" className="btn btn-primary" onClick={handleConfirmTakeIn} disabled={submittingTakeIn}>
-                    <CheckCircle2 size={16} /> {submittingTakeIn ? "Taking In..." : "Confirm Take In to Store"}
-                  </button>
+                  <div style={{ display: "flex", gap: "10px" }}>
+                    <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)} disabled={submittingTakeIn}>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={handleConfirmTakeIn} disabled={submittingTakeIn}>
+                      <CheckCircle2 size={16} /> {submittingTakeIn ? "Taking In..." : "Confirm Take In to Store"}
+                    </button>
+                  </div>
                 </div>
               </>
             ) : (
@@ -602,9 +624,19 @@ export default function RejectionDepartmentView({
                   Taken in on {inspectBatch.takenInAt ? new Date(inspectBatch.takenInAt).toLocaleString() : "—"}
                   {inspectBatch.storeRemarks ? ` • Remarks: ${inspectBatch.storeRemarks}` : ""}
                 </div>
-                <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)}>
-                  Close
-                </button>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => downloadReturnBatchPdf(inspectBatch)}
+                    style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                  >
+                    <FileDown size={15} /> Download PDF
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)}>
+                    Close
+                  </button>
+                </div>
               </div>
             )}
           </div>

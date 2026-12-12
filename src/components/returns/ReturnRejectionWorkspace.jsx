@@ -3,11 +3,18 @@ import { PackageCheck, RefreshCw, Radio, Layers, ShieldCheck } from "lucide-reac
 import ReturnDepartmentView from "./ReturnDepartmentView";
 import RejectionDepartmentView from "./RejectionDepartmentView";
 
-export default function ReturnRejectionWorkspace({ currentUser }) {
+export default function ReturnRejectionWorkspace({
+  currentUser,
+  pageMode = "home",
+  editBatchId = null,
+  onNavigatePage
+}) {
   const isSuperAdmin = currentUser?.role === "superadmin";
   const isRejectionOnly = currentUser?.role === "rejection_dept";
 
   const [adminSubView, setAdminSubView] = useState("return_dept"); // "return_dept" | "rejection_dept"
+  const [internalPageMode, setInternalPageMode] = useState("home");
+  const [internalEditId, setInternalEditId] = useState(null);
   const [masters, setMasters] = useState({ parties: [], items: [], categories: [] });
   const [batches, setBatches] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -174,6 +181,18 @@ export default function ReturnRejectionWorkspace({ currentUser }) {
     ? "rejection_dept"
     : "return_dept";
 
+  const effectivePageMode = onNavigatePage ? pageMode : internalPageMode;
+  const effectiveEditBatchId = onNavigatePage ? editBatchId : internalEditId;
+
+  const handleNavigateReturnPage = (mode, batchId = null) => {
+    if (onNavigatePage) {
+      onNavigatePage(mode, batchId);
+    } else {
+      setInternalEditId(batchId);
+      setInternalPageMode(mode);
+    }
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
       <style>{`
@@ -215,13 +234,26 @@ export default function ReturnRejectionWorkspace({ currentUser }) {
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           {isSuperAdmin && (
-            <div style={{ display: "inline-flex", gap: "6px", padding: "4px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)" }}>
+            <div style={{ display: "inline-flex", gap: "6px", padding: "4px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", flexWrap: "wrap" }}>
               <button
                 type="button"
-                onClick={() => setAdminSubView("return_dept")}
-                className={`btn btn-sm ${adminSubView === "return_dept" ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  setAdminSubView("return_dept");
+                  handleNavigateReturnPage("home", null);
+                }}
+                className={`btn btn-sm ${adminSubView === "return_dept" && effectivePageMode === "home" ? "btn-primary" : "btn-secondary"}`}
               >
-                📥 Return Department
+                📥 Return Reports
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminSubView("return_dept");
+                  handleNavigateReturnPage("create", null);
+                }}
+                className={`btn btn-sm ${adminSubView === "return_dept" && effectivePageMode === "create" ? "btn-primary" : "btn-secondary"}`}
+              >
+                ➕ Create New
               </button>
               <button
                 type="button"
@@ -267,9 +299,13 @@ export default function ReturnRejectionWorkspace({ currentUser }) {
 
       {activeDepartmentMode === "return_dept" ? (
         <ReturnDepartmentView
+          key={`${effectivePageMode}-${effectiveEditBatchId || "new"}`}
           masters={masters}
           batches={batches}
           loading={loadingData}
+          pageMode={effectivePageMode}
+          initialEditBatchId={effectiveEditBatchId}
+          onNavigatePage={handleNavigateReturnPage}
           onRefresh={() => loadSystemData(false)}
           onSaveBatch={handleSaveBatch}
           onFinalSubmitBatch={handleFinalSubmitBatch}

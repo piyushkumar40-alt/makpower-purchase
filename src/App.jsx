@@ -617,6 +617,7 @@ export default function App() {
 
   const [selectedItemForDetail, setSelectedItemForDetail] = useState(null);
   const [previousViewBeforeItemDetail, setPreviousViewBeforeItemDetail] = useState("dashboard");
+  const [returnEditBatchId, setReturnEditBatchId] = useState(null);
 
   const handleOpenItemDetail = (item) => {
     if (!item) return;
@@ -4334,13 +4335,30 @@ const cancelRequests = async (requestIds, reason = "") => {
           {/* Desktop Navigation Links */}
           <div className="nav-links" style={{ display: "flex", alignItems: "center", gap: "22px" }}>
             {currentUser && isReturnSystemAccount(currentUser) && (
-              <button
-                onClick={() => setActiveView("returns")}
-                className={`nav-tab-item ${activeView === "returns" ? "active" : ""}`}
-                style={{ color: "#f59e0b", fontWeight: 700 }}
-              >
-                {currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}
-              </button>
+              <>
+                <button
+                  onClick={() => {
+                    setReturnEditBatchId(null);
+                    setActiveView("returns");
+                  }}
+                  className={`nav-tab-item ${activeView === "returns" ? "active" : ""}`}
+                  style={{ color: "#f59e0b", fontWeight: 700 }}
+                >
+                  {currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}
+                </button>
+                {currentUser.role !== "rejection_dept" && (
+                  <button
+                    onClick={() => {
+                      setReturnEditBatchId(null);
+                      setActiveView("returns-new");
+                    }}
+                    className={`nav-tab-item ${activeView === "returns-new" ? "active" : ""}`}
+                    style={{ color: "#38bdf8", fontWeight: 700 }}
+                  >
+                    + Create New
+                  </button>
+                )}
+              </>
             )}
 
             {currentUser && !isReturnSystemAccount(currentUser) && (
@@ -4921,12 +4939,22 @@ const cancelRequests = async (requestIds, reason = "") => {
 
             <div className="mobile-nav-list">
               {currentUser && isReturnSystemAccount(currentUser) && (
-                <button
-                  onClick={() => { setActiveView("returns"); setMobileMenuOpen(false); }}
-                  className={`mobile-nav-item ${activeView === "returns" ? "active" : ""}`}
-                >
-                  <RefreshCw size={18} /> <span>{currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}</span>
-                </button>
+                <>
+                  <button
+                    onClick={() => { setReturnEditBatchId(null); setActiveView("returns"); setMobileMenuOpen(false); }}
+                    className={`mobile-nav-item ${activeView === "returns" ? "active" : ""}`}
+                  >
+                    <RefreshCw size={18} /> <span>{currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}</span>
+                  </button>
+                  {currentUser.role !== "rejection_dept" && (
+                    <button
+                      onClick={() => { setReturnEditBatchId(null); setActiveView("returns-new"); setMobileMenuOpen(false); }}
+                      className={`mobile-nav-item ${activeView === "returns-new" ? "active" : ""}`}
+                    >
+                      <Package size={18} /> <span>+ Create New</span>
+                    </button>
+                  )}
+                </>
               )}
 
               {currentUser && !isReturnSystemAccount(currentUser) && (
@@ -5373,13 +5401,21 @@ const cancelRequests = async (requestIds, reason = "") => {
           />
         )}
 
-        {activeView === "returns" && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
+        {(activeView === "returns" || activeView === "returns-new") && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
           <div style={{ flex: 1, padding: "24px", maxWidth: "1400px", margin: "0 auto", width: "100%" }}>
-            <ReturnRejectionWorkspace currentUser={currentUser} />
+            <ReturnRejectionWorkspace
+              currentUser={currentUser}
+              pageMode={activeView === "returns-new" ? "create" : "home"}
+              editBatchId={returnEditBatchId}
+              onNavigatePage={(mode, draftId = null) => {
+                setReturnEditBatchId(draftId);
+                setActiveView(mode === "create" ? "returns-new" : "returns");
+              }}
+            />
           </div>
         )}
 
-        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns"].includes(activeView))) && (
+        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns", "returns-new"].includes(activeView))) && (
           <PurchaserDashboard 
             onRefreshData={handleRefreshAllData}
             isRefreshingData={isRefreshingData}

@@ -2,9 +2,10 @@ import React, { useState, useMemo } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
-  AlertTriangle, Package, Layers, FileText, X, RefreshCw
+  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown
 } from "lucide-react";
 import CustomSelect from "../CustomSelect";
+import { downloadReturnBatchPdf, getDraftPendencyInfo } from "./returnPdfExport";
 
 function getTodayDateStr() {
   const d = new Date();
@@ -41,21 +42,50 @@ export default function ReturnDepartmentView({
   masters,
   batches,
   loading,
+  pageMode = "home", // "home" (reports) | "create" (separate create/edit page)
+  initialEditBatchId = null,
+  onNavigatePage,
   onRefresh,
   onSaveBatch,
   onFinalSubmitBatch,
   onDeleteBatch
 }) {
-  const [editingBatchId, setEditingBatchId] = useState(null);
-  const [showForm, setShowForm] = useState(true);
-  const [header, setHeader] = useState(createEmptyHeader);
-  const [draftItems, setDraftItems] = useState([]);
+  const initialBatch = useMemo(() => {
+    if (pageMode !== "create" || !initialEditBatchId) return null;
+    return (batches || []).find(b => b.id === initialEditBatchId) || null;
+  }, [pageMode, initialEditBatchId, batches]);
+
+  const [editingBatchId, setEditingBatchId] = useState(() => initialBatch?.id || null);
+  const [header, setHeader] = useState(() =>
+    initialBatch
+      ? {
+          partyName: initialBatch.partyName || "",
+          replacementNo: initialBatch.replacementNo || "",
+          parcelQty: String(initialBatch.parcelQty ?? ""),
+          receiveDate: initialBatch.receiveDate || "",
+          openDate: initialBatch.openDate || "",
+          openTime: initialBatch.openTime || ""
+        }
+      : createEmptyHeader()
+  );
+  const [draftItems, setDraftItems] = useState(() =>
+    initialBatch
+      ? (initialBatch.items || []).map(it => ({
+          id: it.id,
+          itemName: it.itemName,
+          category: it.category || "",
+          qty: Number(it.qty) || 0,
+          condition: it.condition || "Fresh",
+          remarks: it.remarks || ""
+        }))
+      : []
+  );
   const [itemInput, setItemInput] = useState(createEmptyItemDraft);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
-  const [statusTab, setStatusTab] = useState("all"); // all | draft | submitted | taken_in
+  const [statusTab, setStatusTab] = useState("all"); // all | draft | finalized | submitted | taken_in | overdue
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedBatchIds, setExpandedBatchIds] = useState({});
   const [confirmSubmitModal, setConfirmSubmitModal] = useState(null); // { mode: 'editor' | 'existing', batch?: object }
@@ -96,22 +126,29 @@ export default function ReturnDepartmentView({
     return map;
   }, [masters?.items]);
 
+  const batchesWithPendency = useMemo(() => {
+    return (batches || []).map(b => ({
+      ...b,
+      pendency: getDraftPendencyInfo(b)
+    }));
+  }, [batches]);
+
   const stats = useMemo(() => {
-    const all = batches || [];
+    const all = batchesWithPendency;
     const drafts = all.filter(b => b.status === "draft");
-    const submitted = all.filter(b => b.status === "submitted");
-    const takenIn = all.filter(b => b.status === "taken_in");
-    const totalFresh = all.reduce((s, b) => s + (Number(b.freshQty) || 0), 0);
-    const totalDamage = all.reduce((s, b) => s + (Number(b.damageQty) || 0), 0);
+    const overdueDrafts = drafts.filter(b => b.pendency?.isOverdue);
+    const finalized = all.filter(b => b.status === "submitted" || b.status === "taken_in");
+    const pendingStore = all.filter(b => b.status === "submitted");
+    const takenByStore = all.filter(b => b.status === "taken_in");
     return {
       totalCount: all.length,
       draftCount: drafts.length,
-      submittedCount: submitted.length,
-      takenInCount: takenIn.length,
-      totalFresh,
-      totalDamage
+      overdueDraftCount: overdueDrafts.length,
+      finalizedCount: finalized.length,
+      pendingStoreCount: pendingStore.length,
+      takenByStoreCount: takenByStore.length
     };
-  }, [batches]);
+  }, [batchesWithPendency]);
 
   const editorTotals = useMemo(() => {
     const freshQty = draftItems
@@ -130,8 +167,12 @@ export default function ReturnDepartmentView({
 
   const filteredBatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return (batches || []).filter(b => {
-      if (statusTab !== "all" && b.status !== statusTab) return false;
+    return batchesWithPendency.filter(b => {
+      if (statusTab === "draft" && b.status !== "draft") return false;
+      if (statusTab === "finalized" && b.status !== "submitted" && b.status !== "taken_in") return false;
+      if (statusTab === "submitted" && b.status !== "submitted") return false;
+      if (statusTab === "taken_in" && b.status !== "taken_in") return false;
+      if (statusTab === "overdue" && !(b.status === "draft" && b.pendency?.isOverdue)) return false;
       if (!q) return true;
       const headerMatch =
         String(b.partyName || "").toLowerCase().includes(q) ||
@@ -145,7 +186,7 @@ export default function ReturnDepartmentView({
           String(it.remarks || "").toLowerCase().includes(q)
       );
     });
-  }, [batches, statusTab, searchQuery]);
+  }, [batchesWithPendency, statusTab, searchQuery]);
 
   const resetForm = () => {
     setEditingBatchId(null);
@@ -153,6 +194,7 @@ export default function ReturnDepartmentView({
     setDraftItems([]);
     setItemInput(createEmptyItemDraft());
     setFormError("");
+    setFormSuccess("");
   };
 
   const handleOpenDraftForEdit = (batch) => {
@@ -160,7 +202,7 @@ export default function ReturnDepartmentView({
     setHeader({
       partyName: batch.partyName || "",
       replacementNo: batch.replacementNo || "",
-      parcelQty: String(batch.parcelQty ?? "1"),
+      parcelQty: String(batch.parcelQty ?? ""),
       receiveDate: batch.receiveDate || "",
       openDate: batch.openDate || "",
       openTime: batch.openTime || ""
@@ -169,7 +211,7 @@ export default function ReturnDepartmentView({
       (batch.items || []).map(it => ({
         id: it.id,
         itemName: it.itemName,
-        category: it.category || "General",
+        category: it.category || "",
         qty: Number(it.qty) || 0,
         condition: it.condition || "Fresh",
         remarks: it.remarks || ""
@@ -178,7 +220,9 @@ export default function ReturnDepartmentView({
     setItemInput(createEmptyItemDraft());
     setFormError("");
     setFormSuccess("");
-    setShowForm(true);
+    if (onNavigatePage) {
+      onNavigatePage("create", batch.id);
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -243,6 +287,31 @@ export default function ReturnDepartmentView({
     return null;
   };
 
+  const buildCurrentPreviewBatch = () => {
+    let itemsToPreview = [...draftItems];
+    if (itemInput.itemName && Number(itemInput.qty) > 0) {
+      const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
+      if (matched) {
+        itemsToPreview.push({
+          itemName: matched.name,
+          category: String(itemInput.category || matched.category || "").trim(),
+          qty: Number(itemInput.qty),
+          condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+          remarks: String(itemInput.remarks || "").trim()
+        });
+      }
+    }
+    return {
+      partyName: header.partyName,
+      replacementNo: header.replacementNo,
+      parcelQty: header.parcelQty,
+      receiveDate: header.receiveDate,
+      openDate: header.openDate,
+      openTime: header.openTime,
+      items: itemsToPreview
+    };
+  };
+
   const handleSave = async (actionMode) => {
     setFormError("");
     setFormSuccess("");
@@ -252,7 +321,6 @@ export default function ReturnDepartmentView({
       return;
     }
 
-    // If the user filled itemInput but didn't click "+ Add Item", auto-include it if valid
     let itemsToSave = [...draftItems];
     if (itemInput.itemName && Number(itemInput.qty) > 0) {
       const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
@@ -307,13 +375,13 @@ export default function ReturnDepartmentView({
       if (actionMode === "submit") {
         setFormSuccess(`Replacement #${header.replacementNo} final submitted and sent to Rejection Store!`);
         resetForm();
+        if (onNavigatePage) onNavigatePage("home", null);
       } else {
         setFormSuccess(
           editingBatchId
-            ? `Draft updated for Replacement #${header.replacementNo}. You can add more items anytime.`
-            : `Saved as Draft for Replacement #${header.replacementNo}. Reopen anytime to add more items or Final Submit.`
+            ? `Draft updated for Replacement #${header.replacementNo}. You have 5 days from Receive Date to finalize.`
+            : `Saved as Draft for Replacement #${header.replacementNo}. Reopen anytime within 5 days to add more items or Final Submit.`
         );
-        // Keep editing the saved draft so they see persisted IDs and can keep adding items or reset
         if (res.batch) {
           setEditingBatchId(res.batch.id);
           setDraftItems(
@@ -361,6 +429,7 @@ export default function ReturnDepartmentView({
     if (!window.XLSX) return;
     const rows = [];
     for (const b of filteredBatches) {
+      const pendencyText = b.pendency ? b.pendency.label : "Cleared";
       if ((b.items || []).length === 0) {
         rows.push({
           "Replacement No": b.replacementNo,
@@ -369,7 +438,8 @@ export default function ReturnDepartmentView({
           "Receive Date": b.receiveDate,
           "Open Date": b.openDate || "",
           "Time": b.openTime || "",
-          "Status": b.status === "taken_in" ? "Taken In by Store" : b.status === "submitted" ? "Final Submitted" : "Draft",
+          "Status": b.status === "taken_in" ? "Taken by Store" : b.status === "submitted" ? "Pending at Store" : "Draft",
+          "5-Day Pendency": pendencyText,
           "Item Name": "-",
           "Category": "-",
           "Item Qty": 0,
@@ -385,7 +455,8 @@ export default function ReturnDepartmentView({
             "Receive Date": b.receiveDate,
             "Open Date": b.openDate || "",
             "Time": b.openTime || "",
-            "Status": b.status === "taken_in" ? "Taken In by Store" : b.status === "submitted" ? "Final Submitted" : "Draft",
+            "Status": b.status === "taken_in" ? "Taken by Store" : b.status === "submitted" ? "Pending at Store" : "Draft",
+            "5-Day Pendency": pendencyText,
             "Item Name": it.itemName,
             "Category": it.category,
             "Item Qty": it.qty,
@@ -405,114 +476,122 @@ export default function ReturnDepartmentView({
     setExpandedBatchIds(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-      {/* KPI Summary Bar */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
-        <div
-          className="metric-card glow-blue-card"
-          onClick={() => setStatusTab("draft")}
-          style={{ border: "1px solid rgba(245, 158, 11, 0.35)" }}
-        >
-          <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Drafts (In Progress)</div>
-            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#f59e0b" }}>{stats.draftCount}</div>
-          </div>
-          <Edit3 size={26} style={{ color: "#f59e0b", opacity: 0.85 }} />
+  const submitConfirmationDialog = confirmSubmitModal && (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.68)",
+        backdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 9999,
+        padding: "16px"
+      }}
+      onClick={() => setConfirmSubmitModal(null)}
+    >
+      <div className="glass-panel" style={{ maxWidth: "460px", width: "100%", padding: "24px" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
+          <PackageCheck size={24} style={{ color: "var(--primary)" }} />
+          <h4 style={{ margin: 0 }}>Confirm Final Submit to Rejection Store</h4>
         </div>
-
-        <div
-          className="metric-card glow-cyan-card"
-          onClick={() => setStatusTab("submitted")}
-        >
-          <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Sent to Store (Pending)</div>
-            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#38bdf8" }}>{stats.submittedCount}</div>
+        <p style={{ fontSize: "0.9rem", color: "var(--text-muted)" }}>
+          Once Final Submitted, this entry will be locked from editing and sent directly to Rejection Department / Store for Take-In.
+        </p>
+        {confirmSubmitModal.mode === "existing" && confirmSubmitModal.batch && (
+          <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
+            <div><strong>Replacement No:</strong> {confirmSubmitModal.batch.replacementNo}</div>
+            <div><strong>Party:</strong> {confirmSubmitModal.batch.partyName}</div>
+            <div><strong>Items:</strong> {confirmSubmitModal.batch.totalItemsCount} ({confirmSubmitModal.batch.freshQty} Fresh, {confirmSubmitModal.batch.damageQty} Damage)</div>
           </div>
-          <Send size={26} style={{ color: "#38bdf8", opacity: 0.85 }} />
-        </div>
-
-        <div
-          className="metric-card glow-teal-card"
-          onClick={() => setStatusTab("taken_in")}
-        >
-          <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Taken In by Store</div>
-            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#10b981" }}>{stats.takenInCount}</div>
+        )}
+        {confirmSubmitModal.mode === "editor" && (
+          <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
+            <div><strong>Replacement No:</strong> {header.replacementNo}</div>
+            <div><strong>Party:</strong> {header.partyName}</div>
+            <div><strong>Items:</strong> {editorTotals.count + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0)}</div>
           </div>
-          <CheckCircle2 size={26} style={{ color: "#10b981", opacity: 0.85 }} />
-        </div>
-
-        <div
-          className="metric-card glow-purple-card"
-          onClick={() => setStatusTab("all")}
-        >
-          <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Checked Qty (Fresh / Damage)</div>
-            <div style={{ fontSize: "1.2rem", fontWeight: 800, display: "flex", gap: "10px", alignItems: "baseline", marginTop: "4px" }}>
-              <span style={{ color: "#10b981" }}>{stats.totalFresh} Fresh</span>
-              <span style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>/</span>
-              <span style={{ color: "#ef4444" }}>{stats.totalDamage} Dmg</span>
-            </div>
-          </div>
-          <Layers size={26} style={{ color: "#8b5cf6", opacity: 0.85 }} />
+        )}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+          <button type="button" className="btn btn-secondary" onClick={() => setConfirmSubmitModal(null)}>
+            Keep as Draft
+          </button>
+          <button type="button" className="btn btn-primary" onClick={handleConfirmSubmitModal}>
+            <Send size={15} /> Confirm &amp; Send to Store
+          </button>
         </div>
       </div>
+    </div>
+  );
 
-      {/* Entry / Draft Form Panel */}
-      <div className="glass-panel" style={{ padding: "22px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: showForm ? "18px" : 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <Package size={22} style={{ color: "var(--primary)" }} />
-            <div>
-              <h3 style={{ margin: 0, fontSize: "1.15rem" }}>
-                {editingBatchId ? "Edit Draft — Add More Items / Final Submit" : "Receive & Open Return Parcel"}
-              </h3>
-              <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                Party Name &amp; FG Item Name are loaded strictly from existing database ({partyOptions.length} parties, {itemOptions.length} FG items)
-              </span>
+  // ==================== SEPARATE CREATE / EDIT PAGE ====================
+  if (pageMode === "create") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+        <div className="glass-panel" style={{ padding: "22px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "18px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <Package size={22} style={{ color: "var(--primary)" }} />
+              <div>
+                <h3 style={{ margin: 0, fontSize: "1.15rem" }}>
+                  {editingBatchId ? "Edit Draft — Add More Items / Final Submit" : "Create New Return Entry"}
+                </h3>
+                <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                  Party Name &amp; FG Item Name are loaded strictly from existing database ({partyOptions.length} parties, {itemOptions.length} FG items)
+                </span>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+              {(header.partyName || header.replacementNo || draftItems.length > 0) && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => downloadReturnBatchPdf(buildCurrentPreviewBatch())}
+                  style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                >
+                  <FileDown size={14} /> Download PDF
+                </button>
+              )}
+              {editingBatchId && (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={resetForm}>
+                  <Plus size={14} /> Clear / New Entry
+                </button>
+              )}
+              {onNavigatePage && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => onNavigatePage("home", null)}
+                >
+                  <ArrowLeft size={14} /> Back to Return Reports
+                </button>
+              )}
             </div>
           </div>
-          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-            {editingBatchId && (
-              <button type="button" className="btn btn-sm btn-secondary" onClick={resetForm}>
-                <Plus size={14} /> New Receipt
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm btn-secondary"
-              onClick={() => setShowForm(s => !s)}
+
+          {formError && (
+            <div className="alert-strip alert-danger" style={{ marginBottom: "14px" }}>
+              <AlertTriangle size={16} />
+              <span>{formError}</span>
+            </div>
+          )}
+          {formSuccess && (
+            <div
+              className="alert-strip"
+              style={{
+                marginBottom: "14px",
+                background: "rgba(16, 185, 129, 0.12)",
+                border: "1px solid rgba(16, 185, 129, 0.35)",
+                color: "#10b981"
+              }}
             >
-              {showForm ? "Collapse Form" : "Open Entry Form"}
-            </button>
-          </div>
-        </div>
+              <CheckCircle2 size={16} />
+              <span>{formSuccess}</span>
+            </div>
+          )}
 
-        {formError && (
-          <div className="alert-strip alert-danger" style={{ marginBottom: "14px" }}>
-            <AlertTriangle size={16} />
-            <span>{formError}</span>
-          </div>
-        )}
-        {formSuccess && (
-          <div
-            className="alert-strip"
-            style={{
-              marginBottom: "14px",
-              background: "rgba(16, 185, 129, 0.12)",
-              border: "1px solid rgba(16, 185, 129, 0.35)",
-              color: "#10b981"
-            }}
-          >
-            <CheckCircle2 size={16} />
-            <span>{formSuccess}</span>
-          </div>
-        )}
-
-        {showForm && (
           <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-            {/* Parcel Header Fields */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
               <div style={{ gridColumn: "span 2", minWidth: "240px" }}>
                 <label className="form-label">Party Name (Existing DB Only) *</label>
@@ -593,7 +672,6 @@ export default function ReturnDepartmentView({
               </div>
             </div>
 
-            {/* Opened Items Builder */}
             <div
               style={{
                 padding: "16px",
@@ -607,7 +685,7 @@ export default function ReturnDepartmentView({
                   Add Opened / Checked Items
                 </div>
                 <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                  Save partial items as <strong>Draft</strong> anytime, then reopen to add more before <strong>Final Submit</strong>.
+                  Drafts have a <strong>5-day limit</strong> from Receive Date to clear and Final Submit.
                 </div>
               </div>
 
@@ -718,7 +796,6 @@ export default function ReturnDepartmentView({
                 </div>
               </div>
 
-              {/* Current Draft Items Table */}
               {draftItems.length > 0 && (
                 <div style={{ marginTop: "16px", overflowX: "auto" }}>
                   <table className="table table-sm align-middle" style={{ marginBottom: 0 }}>
@@ -740,7 +817,7 @@ export default function ReturnDepartmentView({
                           <td style={{ fontWeight: 600 }}>{row.itemName}</td>
                           <td>
                             <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
-                              {row.category || "General"}
+                              {row.category || "—"}
                             </span>
                           </td>
                           <td>
@@ -808,7 +885,6 @@ export default function ReturnDepartmentView({
                 </div>
               )}
 
-              {/* Live Draft Footer & Actions */}
               <div
                 style={{
                   marginTop: "16px",
@@ -824,13 +900,19 @@ export default function ReturnDepartmentView({
                 <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.86rem" }}>
                   <span><strong>Items:</strong> {editorTotals.count}</span>
                   <span><strong>Total Qty:</strong> {editorTotals.totalQty}</span>
-                  <span style={{ color: "#10b981", fontWeight: 700 }}>Fresh: {editorTotals.freshQty}</span>
-                  <span style={{ color: "#ef4444", fontWeight: 700 }}>Damage: {editorTotals.damageQty}</span>
                 </div>
 
                 <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                   {editingBatchId && (
-                    <button type="button" className="btn btn-secondary" onClick={resetForm} disabled={isSaving}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        resetForm();
+                        if (onNavigatePage) onNavigatePage("home", null);
+                      }}
+                      disabled={isSaving}
+                    >
                       <X size={16} /> Cancel Edit
                     </button>
                   )}
@@ -873,18 +955,120 @@ export default function ReturnDepartmentView({
               </div>
             </div>
           </div>
-        )}
+        </div>
+        {submitConfirmationDialog}
+      </div>
+    );
+  }
+
+  // ==================== HOMEPAGE / REPORTS VIEW ====================
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      {/* Report Summary KPI Cards (No Checked Qty!) */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "14px" }}>
+        <div
+          className="metric-card glow-blue-card"
+          onClick={() => setStatusTab("draft")}
+          style={{ border: "1px solid rgba(245, 158, 11, 0.35)" }}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Orders in Drafts</div>
+            <div style={{ fontSize: "1.7rem", fontWeight: 800, color: "#f59e0b" }}>{stats.draftCount}</div>
+            <div style={{ fontSize: "0.72rem", color: stats.overdueDraftCount > 0 ? "#ef4444" : "var(--text-muted)", fontWeight: 600 }}>
+              {stats.overdueDraftCount > 0 ? `${stats.overdueDraftCount} overdue (>5 days)` : "5-day clearing window"}
+            </div>
+          </div>
+          <Edit3 size={26} style={{ color: "#f59e0b", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-purple-card"
+          onClick={() => setStatusTab("finalized")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Finalized Orders</div>
+            <div style={{ fontSize: "1.7rem", fontWeight: 800, color: "#a78bfa" }}>{stats.finalizedCount}</div>
+            <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Total sent to store</div>
+          </div>
+          <PackageCheck size={26} style={{ color: "#a78bfa", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-cyan-card"
+          onClick={() => setStatusTab("submitted")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Pending at Store</div>
+            <div style={{ fontSize: "1.7rem", fontWeight: 800, color: "#38bdf8" }}>{stats.pendingStoreCount}</div>
+            <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Awaiting Store Take-In</div>
+          </div>
+          <Clock size={26} style={{ color: "#38bdf8", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-teal-card"
+          onClick={() => setStatusTab("taken_in")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Taken by Store</div>
+            <div style={{ fontSize: "1.7rem", fontWeight: 800, color: "#10b981" }}>{stats.takenByStoreCount}</div>
+            <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>Completed &amp; received</div>
+          </div>
+          <CheckCircle2 size={26} style={{ color: "#10b981", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card"
+          onClick={() => setStatusTab("overdue")}
+          style={{
+            border: stats.overdueDraftCount > 0 ? "1px solid rgba(239, 68, 68, 0.55)" : "1px solid var(--border-glass)",
+            background: stats.overdueDraftCount > 0 ? "rgba(239, 68, 68, 0.08)" : undefined
+          }}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Draft Pendency (&gt;5d)</div>
+            <div style={{ fontSize: "1.7rem", fontWeight: 800, color: stats.overdueDraftCount > 0 ? "#ef4444" : "#10b981" }}>
+              {stats.overdueDraftCount}
+            </div>
+            <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+              {stats.overdueDraftCount > 0 ? "Needs immediate clearing" : "All drafts within 5 days"}
+            </div>
+          </div>
+          <AlertTriangle size={26} style={{ color: stats.overdueDraftCount > 0 ? "#ef4444" : "#10b981", opacity: 0.85 }} />
+        </div>
       </div>
 
-      {/* Received / Draft / Submitted List */}
+      {formError && (
+        <div className="alert-strip alert-danger">
+          <AlertTriangle size={16} />
+          <span>{formError}</span>
+        </div>
+      )}
+      {formSuccess && (
+        <div
+          className="alert-strip"
+          style={{
+            background: "rgba(16, 185, 129, 0.12)",
+            border: "1px solid rgba(16, 185, 129, 0.35)",
+            color: "#10b981"
+          }}
+        >
+          <CheckCircle2 size={16} />
+          <span>{formSuccess}</span>
+        </div>
+      )}
+
+      {/* Orders & Draft Pendency Report Table */}
       <div className="glass-panel" style={{ padding: "22px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             {[
               { key: "all", label: `All (${stats.totalCount})` },
               { key: "draft", label: `Drafts (${stats.draftCount})` },
-              { key: "submitted", label: `Sent to Store (${stats.submittedCount})` },
-              { key: "taken_in", label: `Taken In (${stats.takenInCount})` }
+              { key: "finalized", label: `Finalized (${stats.finalizedCount})` },
+              { key: "submitted", label: `Pending at Store (${stats.pendingStoreCount})` },
+              { key: "taken_in", label: `Taken by Store (${stats.takenByStoreCount})` },
+              { key: "overdue", label: `Overdue >5d (${stats.overdueDraftCount})` }
             ].map(tab => (
               <button
                 key={tab.key}
@@ -906,11 +1090,21 @@ export default function ReturnDepartmentView({
                 placeholder="Search party, replacement no, item..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: "34px", minWidth: "250px" }}
+                style={{ paddingLeft: "34px", minWidth: "230px" }}
               />
             </div>
+            {onNavigatePage && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onNavigatePage("create", null)}
+                style={{ fontWeight: 700 }}
+              >
+                <Plus size={14} /> Create New
+              </button>
+            )}
             <button type="button" className="btn btn-sm btn-secondary" onClick={handleExportExcel} disabled={filteredBatches.length === 0}>
-              <Download size={14} /> Export Excel
+              <Download size={14} /> Excel
             </button>
             <button type="button" className="btn btn-sm btn-secondary" onClick={onRefresh} disabled={loading}>
               <RefreshCw size={14} className={loading ? "spin-animation" : ""} />
@@ -921,7 +1115,7 @@ export default function ReturnDepartmentView({
         {filteredBatches.length === 0 ? (
           <div style={{ textAlign: "center", padding: "36px 16px", color: "var(--text-muted)" }}>
             <FileText size={32} style={{ opacity: 0.4, marginBottom: "8px" }} />
-            <div>No return entries found in this view.</div>
+            <div>No return orders found in this view.</div>
           </div>
         ) : (
           <div style={{ overflowX: "auto" }}>
@@ -933,10 +1127,10 @@ export default function ReturnDepartmentView({
                   <th>Party Name</th>
                   <th>Parcel Qty</th>
                   <th>Receive Date</th>
-                  <th>Open Date & Time</th>
+                  <th>Open Date &amp; Time</th>
                   <th>Items / Qty</th>
-                  <th>Fresh / Damage</th>
                   <th>Status</th>
+                  <th>Pendency (5-Day SLA)</th>
                   <th style={{ textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
@@ -945,6 +1139,7 @@ export default function ReturnDepartmentView({
                   const isExpanded = !!expandedBatchIds[b.id];
                   const isDraft = b.status === "draft";
                   const isSubmitted = b.status === "submitted";
+                  const pInfo = b.pendency;
                   return (
                     <React.Fragment key={b.id}>
                       <tr>
@@ -970,16 +1165,6 @@ export default function ReturnDepartmentView({
                           <strong>{b.totalItemsCount}</strong> items ({b.totalQty} qty)
                         </td>
                         <td>
-                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
-                              Fresh: {b.freshQty}
-                            </span>
-                            <span className="badge" style={{ background: "rgba(239, 68, 68, 0.16)", color: "#ef4444" }}>
-                              Damage: {b.damageQty}
-                            </span>
-                          </div>
-                        </td>
-                        <td>
                           {isDraft && (
                             <span className="badge" style={{ background: "rgba(245, 158, 11, 0.18)", color: "#fbbf24" }}>
                               Draft (Editable)
@@ -987,13 +1172,13 @@ export default function ReturnDepartmentView({
                           )}
                           {isSubmitted && (
                             <span className="badge" style={{ background: "rgba(56, 189, 248, 0.18)", color: "#38bdf8" }}>
-                              Sent to Store (Pending Take-In)
+                              Finalized • Pending at Store
                             </span>
                           )}
                           {b.status === "taken_in" && (
                             <div>
                               <span className="badge" style={{ background: "rgba(16, 185, 129, 0.18)", color: "#10b981" }}>
-                                Taken In by Store
+                                Taken by Store
                               </span>
                               {b.takenInAt && (
                                 <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "2px" }}>
@@ -1003,8 +1188,45 @@ export default function ReturnDepartmentView({
                             </div>
                           )}
                         </td>
+                        <td>
+                          {pInfo ? (
+                            <span
+                              className="badge"
+                              style={{
+                                background:
+                                  pInfo.level === "overdue"
+                                    ? "rgba(239, 68, 68, 0.2)"
+                                    : pInfo.level === "warning"
+                                    ? "rgba(245, 158, 11, 0.2)"
+                                    : "rgba(56, 189, 248, 0.16)",
+                                color:
+                                  pInfo.level === "overdue"
+                                    ? "#f87171"
+                                    : pInfo.level === "warning"
+                                    ? "#fbbf24"
+                                    : "#38bdf8",
+                                fontWeight: 700
+                              }}
+                            >
+                              {pInfo.label}
+                            </span>
+                          ) : (
+                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.14)", color: "#10b981" }}>
+                              Cleared
+                            </span>
+                          )}
+                        </td>
                         <td style={{ textAlign: "right" }}>
-                          <div style={{ display: "inline-flex", gap: "6px" }}>
+                          <div style={{ display: "inline-flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              onClick={() => downloadReturnBatchPdf(b)}
+                              title="Download PDF in standard format"
+                              style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                            >
+                              <FileDown size={13} /> PDF
+                            </button>
                             {isDraft && (
                               <>
                                 <button
@@ -1031,7 +1253,6 @@ export default function ReturnDepartmentView({
                                   onClick={async () => {
                                     if (window.confirm(`Delete draft for Replacement #${b.replacementNo}?`)) {
                                       await onDeleteBatch(b.id);
-                                      if (editingBatchId === b.id) resetForm();
                                     }
                                   }}
                                   title="Delete Draft"
@@ -1057,7 +1278,7 @@ export default function ReturnDepartmentView({
                           <td colSpan={10} style={{ background: "rgba(15, 23, 42, 0.45)", padding: "12px 18px" }}>
                             {(b.items || []).length === 0 ? (
                               <div style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>
-                                No items added yet in this draft. Click "Open / Add Items" to add opened items.
+                                No items added yet in this draft. Click &quot;Open / Add Items&quot; to add opened items.
                               </div>
                             ) : (
                               <table className="table table-sm mb-0">
@@ -1112,55 +1333,7 @@ export default function ReturnDepartmentView({
         )}
       </div>
 
-      {/* Confirmation Modal for Final Submit */}
-      {confirmSubmitModal && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.68)",
-            backdropFilter: "blur(6px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 9999,
-            padding: "16px"
-          }}
-          onClick={() => setConfirmSubmitModal(null)}
-        >
-          <div className="glass-panel" style={{ maxWidth: "460px", width: "100%", padding: "24px" }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
-              <PackageCheck size={24} style={{ color: "var(--primary)" }} />
-              <h4 style={{ margin: 0 }}>Confirm Final Submit to Rejection Store</h4>
-            </div>
-            <p style={{ fontSize: "0.9rem", color: "var(--text-muted)" }}>
-              Once Final Submitted, this entry will be locked from editing and sent directly to Rejection Department / Store for Take-In.
-            </p>
-            {confirmSubmitModal.mode === "existing" && confirmSubmitModal.batch && (
-              <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
-                <div><strong>Replacement No:</strong> {confirmSubmitModal.batch.replacementNo}</div>
-                <div><strong>Party:</strong> {confirmSubmitModal.batch.partyName}</div>
-                <div><strong>Items:</strong> {confirmSubmitModal.batch.totalItemsCount} ({confirmSubmitModal.batch.freshQty} Fresh, {confirmSubmitModal.batch.damageQty} Damage)</div>
-              </div>
-            )}
-            {confirmSubmitModal.mode === "editor" && (
-              <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
-                <div><strong>Replacement No:</strong> {header.replacementNo}</div>
-                <div><strong>Party:</strong> {header.partyName}</div>
-                <div><strong>Items:</strong> {editorTotals.count + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0)}</div>
-              </div>
-            )}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-              <button type="button" className="btn btn-secondary" onClick={() => setConfirmSubmitModal(null)}>
-                Keep as Draft
-              </button>
-              <button type="button" className="btn btn-primary" onClick={handleConfirmSubmitModal}>
-                <Send size={15} /> Confirm & Send to Store
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {submitConfirmationDialog}
     </div>
   );
 }
