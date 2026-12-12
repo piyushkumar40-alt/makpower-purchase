@@ -1,0 +1,980 @@
+/* global process, Buffer */
+import express from "express";
+import crypto from "crypto";
+
+const RETURN_TOKEN_SECRET =
+  process.env.RETURN_SYSTEM_SECRET ||
+  crypto
+    .createHash("sha256")
+    .update((process.env.DATABASE_URL || "makpower-local-dev") + "::return-system-v1")
+    .digest("hex");
+
+function hashPassword(password, salt = null) {
+  const actualSalt = salt || crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password), actualSalt, 64).toString("hex");
+  return `${actualSalt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !String(storedHash).includes(":")) return false;
+  const [salt, keyHex] = String(storedHash).split(":");
+  if (!salt || !keyHex) return false;
+  const derivedBuf = crypto.scryptSync(String(password), salt, 64);
+  const keyBuf = Buffer.from(keyHex, "hex");
+  if (derivedBuf.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derivedBuf, keyBuf);
+}
+
+function signToken(payload) {
+  const data = Buffer.from(JSON.stringify({ ...payload, iat: Date.now() })).toString("base64url");
+  const sig = crypto.createHmac("sha256", RETURN_TOKEN_SECRET).update(data).digest("base64url");
+  return `${data}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || typeof token !== "string" || !token.includes(".")) return null;
+  const [data, sig] = token.split(".");
+  if (!data || !sig) return null;
+  const expectedSig = crypto.createHmac("sha256", RETURN_TOKEN_SECRET).update(data).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    return JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function getDefaultReturnUsers() {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: "ret-u-return",
+      username: "return_dept",
+      name: "Return Department",
+      department: "return_dept",
+      passwordHash: hashPassword("Return@2026"),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    },
+    {
+      id: "ret-u-rejection",
+      username: "rejection_dept",
+      name: "Rejection Department / Store",
+      department: "rejection_dept",
+      passwordHash: hashPassword("Rejection@2026"),
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    }
+  ];
+}
+
+export function ensureLocalReturnData(data) {
+  let changed = false;
+  if (!Array.isArray(data.returnUsers) || data.returnUsers.length === 0) {
+    data.returnUsers = getDefaultReturnUsers();
+    changed = true;
+  } else {
+    for (const defUser of getDefaultReturnUsers()) {
+      if (!data.returnUsers.some(u => u.id === defUser.id || u.department === defUser.department)) {
+        data.returnUsers.push(defUser);
+        changed = true;
+      }
+    }
+  }
+  if (!Array.isArray(data.returnBatches)) {
+    data.returnBatches = [];
+    changed = true;
+  }
+  if (!Array.isArray(data.returnBatchItems)) {
+    data.returnBatchItems = [];
+    changed = true;
+  }
+  return changed;
+}
+
+export async function setupReturnSystemPg(pool) {
+  if (!pool) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_users (
+        "id" TEXT PRIMARY KEY,
+        "username" TEXT UNIQUE NOT NULL,
+        "name" TEXT NOT NULL,
+        "department" TEXT NOT NULL,
+        "passwordHash" TEXT NOT NULL,
+        "status" TEXT DEFAULT 'active',
+        "createdAt" TEXT,
+        "updatedAt" TEXT
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_batches (
+        "id" TEXT PRIMARY KEY,
+        "partyName" TEXT NOT NULL,
+        "replacementNo" TEXT NOT NULL,
+        "parcelQty" NUMERIC NOT NULL DEFAULT 1,
+        "receiveDate" TEXT NOT NULL,
+        "openDate" TEXT,
+        "openTime" TEXT,
+        "status" TEXT NOT NULL DEFAULT 'draft',
+        "createdById" TEXT,
+        "createdByName" TEXT,
+        "createdAt" TEXT,
+        "updatedAt" TEXT,
+        "submittedAt" TEXT,
+        "submittedById" TEXT,
+        "submittedByName" TEXT,
+        "takenInAt" TEXT,
+        "takenInById" TEXT,
+        "takenInByName" TEXT,
+        "storeRemarks" TEXT
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_batch_items (
+        "id" TEXT PRIMARY KEY,
+        "batchId" TEXT NOT NULL REFERENCES return_batches("id") ON DELETE CASCADE,
+        "itemName" TEXT NOT NULL,
+        "category" TEXT NOT NULL,
+        "qty" NUMERIC NOT NULL,
+        "condition" TEXT NOT NULL,
+        "remarks" TEXT,
+        "addedById" TEXT,
+        "addedByName" TEXT,
+        "addedAt" TEXT,
+        "updatedAt" TEXT
+      );
+    `);
+
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_return_batches_status ON return_batches("status");`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_return_batch_items_batch_id ON return_batch_items("batchId");`);
+
+    const defaults = getDefaultReturnUsers();
+    for (const u of defaults) {
+      await pool.query(
+        `INSERT INTO return_users ("id", "username", "name", "department", "passwordHash", "status", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT ("id") DO NOTHING`,
+        [u.id, u.username, u.name, u.department, u.passwordHash, u.status, u.createdAt, u.updatedAt]
+      );
+    }
+    console.log("Return & Rejection System tables verified in PostgreSQL.");
+  } catch (err) {
+    console.error("Return System PG setup warning:", err.message);
+  }
+}
+
+export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLocalJson }) {
+  const router = express.Router();
+  const returnSseClients = new Set();
+
+  function broadcastReturnEvent(eventData = {}) {
+    if (returnSseClients.size === 0) return;
+    const payload = `data: ${JSON.stringify({ type: "RETURN_UPDATE", timestamp: Date.now(), ...eventData })}\n\n`;
+    for (const client of returnSseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        returnSseClients.delete(client);
+      }
+    }
+  }
+
+  async function findUserByUsername(username) {
+    const clean = String(username || "").trim().toLowerCase();
+    if (!clean) return null;
+    if (isPg()) {
+      const res = await getPool().query(
+        `SELECT * FROM return_users WHERE LOWER(TRIM("username")) = $1 LIMIT 1`,
+        [clean]
+      );
+      return res.rows[0] || null;
+    }
+    const data = readLocalJson();
+    if (ensureLocalReturnData(data)) writeLocalJson(data);
+    return (data.returnUsers || []).find(u => String(u.username || "").trim().toLowerCase() === clean) || null;
+  }
+
+  async function findUserById(id) {
+    if (!id) return null;
+    if (isPg()) {
+      const res = await getPool().query(`SELECT * FROM return_users WHERE "id" = $1 LIMIT 1`, [id]);
+      return res.rows[0] || null;
+    }
+    const data = readLocalJson();
+    if (ensureLocalReturnData(data)) writeLocalJson(data);
+    return (data.returnUsers || []).find(u => u.id === id) || null;
+  }
+
+  async function requireReturnAuth(req, res, next) {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : (req.query.token || "");
+    const decoded = verifyToken(token);
+    if (!decoded || !decoded.id) {
+      return res.status(401).json({ success: false, error: "Authentication required for Return System." });
+    }
+    try {
+      const user = await findUserById(decoded.id);
+      if (!user || user.status === "inactive") {
+        return res.status(401).json({ success: false, error: "Account not active or not found." });
+      }
+      req.returnUser = {
+        id: user.id,
+        username: user.username,
+        name: user.name,
+        department: user.department
+      };
+      next();
+    } catch (err) {
+      console.error("Return auth verification error:", err.message);
+      return res.status(500).json({ success: false, error: "Authentication verification failed." });
+    }
+  }
+
+  function requireDepartment(dept) {
+    return (req, res, next) => {
+      if (!req.returnUser || req.returnUser.department !== dept) {
+        return res.status(403).json({
+          success: false,
+          error: dept === "return_dept"
+            ? "Only Return Department can perform this action."
+            : "Only Rejection Department / Store can perform this action."
+        });
+      }
+      next();
+    };
+  }
+
+  async function fetchExistingDbMasters() {
+    if (isPg()) {
+      const pool = getPool();
+      const [partiesRes, itemsRes] = await Promise.all([
+        pool.query(`SELECT "name", "city", "state" FROM crm_parties WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`),
+        pool.query(`SELECT "id", "name", "category", "unit" FROM items WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`)
+      ]);
+      return {
+        parties: partiesRes.rows.map(r => ({
+          name: String(r.name).trim(),
+          city: r.city || "",
+          state: r.state || ""
+        })),
+        items: itemsRes.rows.map(r => ({
+          id: String(r.id),
+          name: String(r.name).trim(),
+          category: String(r.category || "General").trim() || "General",
+          unit: r.unit || "Pcs"
+        }))
+      };
+    }
+    const data = readLocalJson();
+    const parties = (data.crmParties || [])
+      .filter(p => p && p.name && String(p.name).trim())
+      .map(p => ({ name: String(p.name).trim(), city: p.city || "", state: p.state || "" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const items = (data.items || [])
+      .filter(i => i && i.name && String(i.name).trim())
+      .map(i => ({
+        id: String(i.id),
+        name: String(i.name).trim(),
+        category: String(i.category || "General").trim() || "General",
+        unit: i.unit || "Pcs"
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { parties, items };
+  }
+
+  async function validateAndNormalizeBatchPayload(body, requireAtLeastOneItem = false) {
+    const { parties, items: dbItems } = await fetchExistingDbMasters();
+
+    const partyMap = new Map();
+    for (const p of parties) {
+      partyMap.set(p.name.toLowerCase(), p.name);
+    }
+
+    const itemMap = new Map();
+    for (const it of dbItems) {
+      itemMap.set(it.name.toLowerCase(), it);
+    }
+
+    const rawParty = String(body.partyName || "").trim();
+    const canonicalParty = partyMap.get(rawParty.toLowerCase());
+    if (!canonicalParty) {
+      return {
+        error: rawParty
+          ? `Party "${rawParty}" was not found in the existing database. Select a Party Name from the database list only.`
+          : "Party Name is required and must be selected from the existing database."
+      };
+    }
+
+    const replacementNo = String(body.replacementNo || "").trim();
+    if (!replacementNo) {
+      return { error: "Replacement No is required." };
+    }
+
+    const parcelQty = Number(body.parcelQty);
+    if (!Number.isFinite(parcelQty) || parcelQty <= 0) {
+      return { error: "Parcel / Carton Qty must be greater than 0." };
+    }
+
+    const receiveDate = String(body.receiveDate || "").trim();
+    if (!receiveDate) {
+      return { error: "Receive Date is required." };
+    }
+
+    const openDate = String(body.openDate || "").trim();
+    const openTime = String(body.openTime || "").trim();
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (requireAtLeastOneItem && rawItems.length === 0) {
+      return { error: "Add at least one item before Final Submit to Rejection Store." };
+    }
+
+    const normalizedItems = [];
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const row = rawItems[idx] || {};
+      const rawItemName = String(row.itemName || "").trim();
+      const matchedItem = itemMap.get(rawItemName.toLowerCase());
+      if (!matchedItem) {
+        return {
+          error: rawItemName
+            ? `Row ${idx + 1}: Item "${rawItemName}" was not found in the existing database. Select an Item Name from the database list only.`
+            : `Row ${idx + 1}: Item Name is required and must be selected from the existing database.`
+        };
+      }
+
+      const qty = Number(row.qty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return { error: `Row ${idx + 1} (${matchedItem.name}): Qty must be greater than 0.` };
+      }
+
+      const rawCond = String(row.condition || "").trim().toLowerCase();
+      if (rawCond !== "fresh" && rawCond !== "damage") {
+        return { error: `Row ${idx + 1} (${matchedItem.name}): Item Condition must be Fresh or Damage.` };
+      }
+
+      const category = String(row.category || matchedItem.category || "General").trim() || matchedItem.category || "General";
+
+      normalizedItems.push({
+        id: row.id && String(row.id).trim() ? String(row.id).trim() : `ret-item-${Date.now()}-${idx}-${crypto.randomBytes(3).toString("hex")}`,
+        itemName: matchedItem.name,
+        category,
+        qty,
+        condition: rawCond === "fresh" ? "Fresh" : "Damage",
+        remarks: String(row.remarks || "").trim()
+      });
+    }
+
+    return {
+      value: {
+        partyName: canonicalParty,
+        replacementNo,
+        parcelQty,
+        receiveDate,
+        openDate,
+        openTime,
+        items: normalizedItems
+      }
+    };
+  }
+
+  function formatBatchWithItems(batch, itemsList) {
+    const items = (itemsList || []).map(it => ({
+      ...it,
+      qty: Number(it.qty) || 0
+    }));
+    const freshQty = items.filter(i => i.condition === "Fresh").reduce((acc, i) => acc + i.qty, 0);
+    const damageQty = items.filter(i => i.condition === "Damage").reduce((acc, i) => acc + i.qty, 0);
+    return {
+      ...batch,
+      parcelQty: Number(batch.parcelQty) || 0,
+      items,
+      totalItemsCount: items.length,
+      totalQty: freshQty + damageQty,
+      freshQty,
+      damageQty
+    };
+  }
+
+  // SSE stream for real-time updates between Return Dept & Rejection Store
+  router.get("/events", (req, res) => {
+    const token = req.query.token || "";
+    const decoded = verifyToken(token);
+    if (!decoded || !decoded.id) {
+      return res.status(401).end();
+    }
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    res.write(`data: ${JSON.stringify({ type: "CONNECTED", timestamp: Date.now() })}\n\n`);
+    returnSseClients.add(res);
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(keepAlive);
+        returnSseClients.delete(res);
+      }
+    }, 25000);
+
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      returnSseClients.delete(res);
+    });
+  });
+
+  // 1. POST /api/returns/auth/login
+  router.post("/auth/login", async (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      const user = await findUserByUsername(username);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        return res.status(401).json({ success: false, error: "Invalid Login ID or Password." });
+      }
+      if (user.status === "inactive") {
+        return res.status(403).json({ success: false, error: "This account is inactive." });
+      }
+      const token = signToken({
+        id: user.id,
+        username: user.username,
+        department: user.department
+      });
+      res.json({
+        success: true,
+        token,
+        user: {
+          id: user.id,
+          username: user.username,
+          name: user.name,
+          department: user.department
+        }
+      });
+    } catch (err) {
+      console.error("POST /api/returns/auth/login error:", err.message);
+      res.status(500).json({ success: false, error: "Login failed." });
+    }
+  });
+
+  // 2. GET /api/returns/auth/me
+  router.get("/auth/me", requireReturnAuth, (req, res) => {
+    res.json({ success: true, user: req.returnUser });
+  });
+
+  // 3. POST /api/returns/auth/change-password
+  router.post("/auth/change-password", requireReturnAuth, async (req, res) => {
+    try {
+      const { currentPassword, newPassword } = req.body || {};
+      if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+        return res.status(400).json({ success: false, error: "New password must be at least 6 characters." });
+      }
+      const user = await findUserById(req.returnUser.id);
+      if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
+        return res.status(401).json({ success: false, error: "Current password is incorrect." });
+      }
+      const newHash = hashPassword(newPassword);
+      const now = new Date().toISOString();
+      if (isPg()) {
+        await getPool().query(
+          `UPDATE return_users SET "passwordHash" = $1, "updatedAt" = $2 WHERE "id" = $3`,
+          [newHash, now, user.id]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const target = data.returnUsers.find(u => u.id === user.id);
+        if (target) {
+          target.passwordHash = newHash;
+          target.updatedAt = now;
+        }
+        writeLocalJson(data);
+      }
+      res.json({ success: true, message: "Password updated successfully." });
+    } catch (err) {
+      console.error("POST /api/returns/auth/change-password error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to change password." });
+    }
+  });
+
+  // 4. GET /api/returns/masters - Strictly read-only Party Names & Item Names from existing DB
+  router.get("/masters", requireReturnAuth, async (req, res) => {
+    try {
+      const masters = await fetchExistingDbMasters();
+      res.json({ success: true, ...masters });
+    } catch (err) {
+      console.error("GET /api/returns/masters error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to load Party & Item database lists." });
+    }
+  });
+
+  // 5. GET /api/returns/batches
+  router.get("/batches", requireReturnAuth, async (req, res) => {
+    try {
+      const isRejection = req.returnUser.department === "rejection_dept";
+      if (isPg()) {
+        const pool = getPool();
+        const batchesRes = isRejection
+          ? await pool.query(`SELECT * FROM return_batches WHERE "status" IN ('submitted', 'taken_in') ORDER BY "updatedAt" DESC, "createdAt" DESC`)
+          : await pool.query(`SELECT * FROM return_batches ORDER BY "updatedAt" DESC, "createdAt" DESC`);
+
+        const batchIds = batchesRes.rows.map(b => b.id);
+        let itemsByBatch = new Map();
+        if (batchIds.length > 0) {
+          const itemsRes = await pool.query(
+            `SELECT * FROM return_batch_items WHERE "batchId" = ANY($1::text[]) ORDER BY "addedAt" ASC, "id" ASC`,
+            [batchIds]
+          );
+          for (const it of itemsRes.rows) {
+            if (!itemsByBatch.has(it.batchId)) itemsByBatch.set(it.batchId, []);
+            itemsByBatch.get(it.batchId).push(it);
+          }
+        }
+        const batches = batchesRes.rows.map(b => formatBatchWithItems(b, itemsByBatch.get(b.id) || []));
+        return res.json({ success: true, batches });
+      }
+
+      const data = readLocalJson();
+      if (ensureLocalReturnData(data)) writeLocalJson(data);
+      let batches = (data.returnBatches || []).filter(b =>
+        isRejection ? (b.status === "submitted" || b.status === "taken_in") : true
+      );
+      batches = batches
+        .sort((a, b) => String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || "")))
+        .map(b => formatBatchWithItems(b, (data.returnBatchItems || []).filter(it => it.batchId === b.id)));
+      res.json({ success: true, batches });
+    } catch (err) {
+      console.error("GET /api/returns/batches error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to load return entries." });
+    }
+  });
+
+  // 6. POST /api/returns/batches - Create a Draft or directly Final Submit (Return Dept only)
+  router.post("/batches", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const isFinalSubmit = req.body?.action === "submit";
+      const validation = await validateAndNormalizeBatchPayload(req.body || {}, isFinalSubmit);
+      if (validation.error) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+
+      const { partyName, replacementNo, parcelQty, receiveDate, openDate, openTime, items } = validation.value;
+      const now = new Date().toISOString();
+      const batchId = `ret-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+      const newBatch = {
+        id: batchId,
+        partyName,
+        replacementNo,
+        parcelQty,
+        receiveDate,
+        openDate,
+        openTime,
+        status: isFinalSubmit ? "submitted" : "draft",
+        createdById: req.returnUser.id,
+        createdByName: req.returnUser.name,
+        createdAt: now,
+        updatedAt: now,
+        submittedAt: isFinalSubmit ? now : "",
+        submittedById: isFinalSubmit ? req.returnUser.id : "",
+        submittedByName: isFinalSubmit ? req.returnUser.name : "",
+        takenInAt: "",
+        takenInById: "",
+        takenInByName: "",
+        storeRemarks: ""
+      };
+
+      const itemRows = items.map(it => ({
+        ...it,
+        batchId,
+        addedById: req.returnUser.id,
+        addedByName: req.returnUser.name,
+        addedAt: now,
+        updatedAt: now
+      }));
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          await client.query(
+            `INSERT INTO return_batches (
+              "id", "partyName", "replacementNo", "parcelQty", "receiveDate", "openDate", "openTime",
+              "status", "createdById", "createdByName", "createdAt", "updatedAt",
+              "submittedAt", "submittedById", "submittedByName",
+              "takenInAt", "takenInById", "takenInByName", "storeRemarks"
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+            [
+              newBatch.id, newBatch.partyName, newBatch.replacementNo, newBatch.parcelQty,
+              newBatch.receiveDate, newBatch.openDate, newBatch.openTime, newBatch.status,
+              newBatch.createdById, newBatch.createdByName, newBatch.createdAt, newBatch.updatedAt,
+              newBatch.submittedAt, newBatch.submittedById, newBatch.submittedByName,
+              newBatch.takenInAt, newBatch.takenInById, newBatch.takenInByName, newBatch.storeRemarks
+            ]
+          );
+          for (const row of itemRows) {
+            await client.query(
+              `INSERT INTO return_batch_items (
+                "id", "batchId", "itemName", "category", "qty", "condition", "remarks",
+                "addedById", "addedByName", "addedAt", "updatedAt"
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              [
+                row.id, row.batchId, row.itemName, row.category, row.qty,
+                row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+              ]
+            );
+          }
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnBatches.push(newBatch);
+        data.returnBatchItems.push(...itemRows);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: isFinalSubmit ? "FINAL_SUBMIT" : "DRAFT_CREATED", batchId });
+      res.json({ success: true, batch: formatBatchWithItems(newBatch, itemRows) });
+    } catch (err) {
+      console.error("POST /api/returns/batches error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to save return entry." });
+    }
+  });
+
+  // 7. PUT /api/returns/batches/:id - Update Draft or Final Submit (Return Dept only)
+  router.put("/batches/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const isFinalSubmit = req.body?.action === "submit";
+      const validation = await validateAndNormalizeBatchPayload(req.body || {}, isFinalSubmit);
+      if (validation.error) {
+        return res.status(400).json({ success: false, error: validation.error });
+      }
+      const { partyName, replacementNo, parcelQty, receiveDate, openDate, openTime, items } = validation.value;
+      const now = new Date().toISOString();
+
+      let updatedBatch = null;
+      let itemRows = [];
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const existingRes = await client.query(`SELECT * FROM return_batches WHERE "id" = $1 FOR UPDATE`, [id]);
+          const existing = existingRes.rows[0];
+          if (!existing) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Return entry not found." });
+          }
+          if (existing.status !== "draft") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+          }
+
+          const existingItemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
+          const oldItemsMap = new Map(existingItemsRes.rows.map(it => [it.id, it]));
+
+          itemRows = items.map(it => {
+            const prev = oldItemsMap.get(it.id);
+            return {
+              ...it,
+              batchId: id,
+              addedById: prev?.addedById || req.returnUser.id,
+              addedByName: prev?.addedByName || req.returnUser.name,
+              addedAt: prev?.addedAt || now,
+              updatedAt: now
+            };
+          });
+
+          const nextStatus = isFinalSubmit ? "submitted" : "draft";
+          const submittedAt = isFinalSubmit ? now : existing.submittedAt || "";
+          const submittedById = isFinalSubmit ? req.returnUser.id : existing.submittedById || "";
+          const submittedByName = isFinalSubmit ? req.returnUser.name : existing.submittedByName || "";
+
+          const updRes = await client.query(
+            `UPDATE return_batches SET
+              "partyName" = $1, "replacementNo" = $2, "parcelQty" = $3,
+              "receiveDate" = $4, "openDate" = $5, "openTime" = $6,
+              "status" = $7, "updatedAt" = $8,
+              "submittedAt" = $9, "submittedById" = $10, "submittedByName" = $11
+             WHERE "id" = $12 RETURNING *`,
+            [
+              partyName, replacementNo, parcelQty, receiveDate, openDate, openTime,
+              nextStatus, now, submittedAt, submittedById, submittedByName, id
+            ]
+          );
+          updatedBatch = updRes.rows[0];
+
+          await client.query(`DELETE FROM return_batch_items WHERE "batchId" = $1`, [id]);
+          for (const row of itemRows) {
+            await client.query(
+              `INSERT INTO return_batch_items (
+                "id", "batchId", "itemName", "category", "qty", "condition", "remarks",
+                "addedById", "addedByName", "addedAt", "updatedAt"
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              [
+                row.id, row.batchId, row.itemName, row.category, row.qty,
+                row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+              ]
+            );
+          }
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = data.returnBatches.findIndex(b => b.id === id);
+        if (idx === -1) {
+          return res.status(404).json({ success: false, error: "Return entry not found." });
+        }
+        if (data.returnBatches[idx].status !== "draft") {
+          return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+        }
+        const oldItemsMap = new Map(
+          data.returnBatchItems.filter(it => it.batchId === id).map(it => [it.id, it])
+        );
+        itemRows = items.map(it => {
+          const prev = oldItemsMap.get(it.id);
+          return {
+            ...it,
+            batchId: id,
+            addedById: prev?.addedById || req.returnUser.id,
+            addedByName: prev?.addedByName || req.returnUser.name,
+            addedAt: prev?.addedAt || now,
+            updatedAt: now
+          };
+        });
+        updatedBatch = {
+          ...data.returnBatches[idx],
+          partyName,
+          replacementNo,
+          parcelQty,
+          receiveDate,
+          openDate,
+          openTime,
+          status: isFinalSubmit ? "submitted" : "draft",
+          updatedAt: now,
+          submittedAt: isFinalSubmit ? now : (data.returnBatches[idx].submittedAt || ""),
+          submittedById: isFinalSubmit ? req.returnUser.id : (data.returnBatches[idx].submittedById || ""),
+          submittedByName: isFinalSubmit ? req.returnUser.name : (data.returnBatches[idx].submittedByName || "")
+        };
+        data.returnBatches[idx] = updatedBatch;
+        data.returnBatchItems = data.returnBatchItems.filter(it => it.batchId !== id);
+        data.returnBatchItems.push(...itemRows);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: isFinalSubmit ? "FINAL_SUBMIT" : "DRAFT_UPDATED", batchId: id });
+      res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
+    } catch (err) {
+      console.error("PUT /api/returns/batches/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update return entry." });
+    }
+  });
+
+  // 8. POST /api/returns/batches/:id/submit - Final submit an existing draft directly
+  router.post("/batches/:id/submit", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const now = new Date().toISOString();
+      let updatedBatch = null;
+      let itemRows = [];
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const existingRes = await client.query(`SELECT * FROM return_batches WHERE "id" = $1 FOR UPDATE`, [id]);
+          const existing = existingRes.rows[0];
+          if (!existing) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Return entry not found." });
+          }
+          if (existing.status !== "draft") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Entry is already submitted." });
+          }
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
+          if (itemsRes.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
+          }
+          const updRes = await client.query(
+            `UPDATE return_batches SET "status" = 'submitted', "updatedAt" = $1, "submittedAt" = $1, "submittedById" = $2, "submittedByName" = $3 WHERE "id" = $4 RETURNING *`,
+            [now, req.returnUser.id, req.returnUser.name, id]
+          );
+          updatedBatch = updRes.rows[0];
+          itemRows = itemsRes.rows;
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = data.returnBatches.findIndex(b => b.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Return entry not found." });
+        if (data.returnBatches[idx].status !== "draft") {
+          return res.status(400).json({ success: false, error: "Entry is already submitted." });
+        }
+        itemRows = data.returnBatchItems.filter(it => it.batchId === id);
+        if (itemRows.length === 0) {
+          return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
+        }
+        updatedBatch = {
+          ...data.returnBatches[idx],
+          status: "submitted",
+          updatedAt: now,
+          submittedAt: now,
+          submittedById: req.returnUser.id,
+          submittedByName: req.returnUser.name
+        };
+        data.returnBatches[idx] = updatedBatch;
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "FINAL_SUBMIT", batchId: id });
+      res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
+    } catch (err) {
+      console.error("POST /api/returns/batches/:id/submit error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to finalize return entry." });
+    }
+  });
+
+  // 9. DELETE /api/returns/batches/:id - Delete draft only (Return Dept only)
+  router.delete("/batches/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (isPg()) {
+        const existingRes = await getPool().query(`SELECT "status" FROM return_batches WHERE "id" = $1`, [id]);
+        if (existingRes.rows.length === 0) {
+          return res.status(404).json({ success: false, error: "Draft not found." });
+        }
+        if (existingRes.rows[0].status !== "draft") {
+          return res.status(400).json({ success: false, error: "Only Draft entries can be deleted." });
+        }
+        await getPool().query(`DELETE FROM return_batches WHERE "id" = $1`, [id]);
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const existing = data.returnBatches.find(b => b.id === id);
+        if (!existing) return res.status(404).json({ success: false, error: "Draft not found." });
+        if (existing.status !== "draft") {
+          return res.status(400).json({ success: false, error: "Only Draft entries can be deleted." });
+        }
+        data.returnBatches = data.returnBatches.filter(b => b.id !== id);
+        data.returnBatchItems = data.returnBatchItems.filter(it => it.batchId !== id);
+        writeLocalJson(data);
+      }
+      broadcastReturnEvent({ action: "DRAFT_DELETED", batchId: id });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("DELETE /api/returns/batches/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to delete draft." });
+    }
+  });
+
+  // 10. POST /api/returns/batches/:id/take-in - Rejection Store accepts / takes in Final Submitted batch
+  router.post("/batches/:id/take-in", requireReturnAuth, requireDepartment("rejection_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const storeRemarks = String(req.body?.storeRemarks || "").trim();
+      const now = new Date().toISOString();
+      let updatedBatch = null;
+      let itemRows = [];
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const existingRes = await client.query(`SELECT * FROM return_batches WHERE "id" = $1 FOR UPDATE`, [id]);
+          const existing = existingRes.rows[0];
+          if (!existing) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Return batch not found." });
+          }
+          if (existing.status !== "submitted") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+              success: false,
+              error: existing.status === "taken_in"
+                ? "This batch has already been taken into Rejection Store."
+                : "Draft entries cannot be taken in until Return Department does Final Submit."
+            });
+          }
+          const updRes = await client.query(
+            `UPDATE return_batches SET
+              "status" = 'taken_in', "updatedAt" = $1,
+              "takenInAt" = $1, "takenInById" = $2, "takenInByName" = $3, "storeRemarks" = $4
+             WHERE "id" = $5 RETURNING *`,
+            [now, req.returnUser.id, req.returnUser.name, storeRemarks, id]
+          );
+          updatedBatch = updRes.rows[0];
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
+          itemRows = itemsRes.rows;
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = data.returnBatches.findIndex(b => b.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Return batch not found." });
+        if (data.returnBatches[idx].status !== "submitted") {
+          return res.status(400).json({
+            success: false,
+            error: data.returnBatches[idx].status === "taken_in"
+              ? "This batch has already been taken into Rejection Store."
+              : "Draft entries cannot be taken in until Return Department does Final Submit."
+          });
+        }
+        updatedBatch = {
+          ...data.returnBatches[idx],
+          status: "taken_in",
+          updatedAt: now,
+          takenInAt: now,
+          takenInById: req.returnUser.id,
+          takenInByName: req.returnUser.name,
+          storeRemarks
+        };
+        data.returnBatches[idx] = updatedBatch;
+        itemRows = data.returnBatchItems.filter(it => it.batchId === id);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "TAKEN_IN", batchId: id });
+      res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
+    } catch (err) {
+      console.error("POST /api/returns/batches/:id/take-in error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to take in batch." });
+    }
+  });
+
+  return router;
+}

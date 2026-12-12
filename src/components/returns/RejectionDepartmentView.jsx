@@ -1,0 +1,615 @@
+import React, { useState, useMemo } from "react";
+import {
+  CheckCircle2, Clock, PackageCheck, Search, Download, ChevronDown,
+  ChevronRight, Layers, RefreshCw, AlertTriangle, Eye, X, FileText
+} from "lucide-react";
+
+function getTodayDateStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export default function RejectionDepartmentView({
+  batches,
+  loading,
+  onRefresh,
+  onTakeInBatch
+}) {
+  const [activeTab, setActiveTab] = useState("pending"); // pending | taken_in | summary
+  const [searchQuery, setSearchQuery] = useState("");
+  const [conditionFilter, setConditionFilter] = useState("all"); // all | Fresh | Damage
+  const [expandedIds, setExpandedIds] = useState({});
+  const [inspectBatch, setInspectBatch] = useState(null);
+  const [storeRemarks, setStoreRemarks] = useState("");
+  const [submittingTakeIn, setSubmittingTakeIn] = useState(false);
+  const [actionMsg, setActionMsg] = useState(null);
+
+  const pendingBatches = useMemo(() => (batches || []).filter(b => b.status === "submitted"), [batches]);
+  const takenInBatches = useMemo(() => (batches || []).filter(b => b.status === "taken_in"), [batches]);
+
+  const stats = useMemo(() => {
+    const pendingQty = pendingBatches.reduce((s, b) => s + (Number(b.totalQty) || 0), 0);
+    const takenInQty = takenInBatches.reduce((s, b) => s + (Number(b.totalQty) || 0), 0);
+    const freshTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.freshQty) || 0), 0);
+    const damageTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.damageQty) || 0), 0);
+    return {
+      pendingCount: pendingBatches.length,
+      pendingQty,
+      takenInCount: takenInBatches.length,
+      takenInQty,
+      freshTakenIn,
+      damageTakenIn
+    };
+  }, [pendingBatches, takenInBatches]);
+
+  const displayedBatches = useMemo(() => {
+    const source = activeTab === "pending" ? pendingBatches : takenInBatches;
+    const q = searchQuery.trim().toLowerCase();
+    return source.filter(b => {
+      if (conditionFilter !== "all") {
+        const hasCond = (b.items || []).some(it => it.condition === conditionFilter);
+        if (!hasCond) return false;
+      }
+      if (!q) return true;
+      const headerMatch =
+        String(b.partyName || "").toLowerCase().includes(q) ||
+        String(b.replacementNo || "").toLowerCase().includes(q) ||
+        String(b.receiveDate || "").toLowerCase().includes(q);
+      if (headerMatch) return true;
+      return (b.items || []).some(
+        it =>
+          String(it.itemName || "").toLowerCase().includes(q) ||
+          String(it.category || "").toLowerCase().includes(q) ||
+          String(it.remarks || "").toLowerCase().includes(q)
+      );
+    });
+  }, [activeTab, pendingBatches, takenInBatches, searchQuery, conditionFilter]);
+
+  const itemWiseSummary = useMemo(() => {
+    const map = new Map();
+    const q = searchQuery.trim().toLowerCase();
+    for (const b of takenInBatches) {
+      for (const it of b.items || []) {
+        if (conditionFilter !== "all" && it.condition !== conditionFilter) continue;
+        if (
+          q &&
+          !String(it.itemName || "").toLowerCase().includes(q) &&
+          !String(it.category || "").toLowerCase().includes(q) &&
+          !String(b.partyName || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        const key = `${it.itemName}__${it.category || "General"}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            itemName: it.itemName,
+            category: it.category || "General",
+            freshQty: 0,
+            damageQty: 0,
+            totalQty: 0,
+            lotsCount: 0,
+            batchIds: new Set()
+          });
+        }
+        const entry = map.get(key);
+        const qty = Number(it.qty) || 0;
+        if (it.condition === "Fresh") entry.freshQty += qty;
+        else entry.damageQty += qty;
+        entry.totalQty += qty;
+        entry.batchIds.add(b.id);
+        entry.lotsCount = entry.batchIds.size;
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalQty - a.totalQty);
+  }, [takenInBatches, searchQuery, conditionFilter]);
+
+  const handleOpenInspect = (batch) => {
+    setInspectBatch(batch);
+    setStoreRemarks(batch.storeRemarks || "");
+    setActionMsg(null);
+  };
+
+  const handleConfirmTakeIn = async () => {
+    if (!inspectBatch) return;
+    setSubmittingTakeIn(true);
+    setActionMsg(null);
+    try {
+      const res = await onTakeInBatch(inspectBatch.id, storeRemarks);
+      if (!res.success) {
+        setActionMsg({ type: "error", text: res.error || "Failed to take in batch." });
+        return;
+      }
+      setActionMsg({
+        type: "success",
+        text: `Replacement #${inspectBatch.replacementNo} taken into Rejection Store!`
+      });
+      setInspectBatch(null);
+    } finally {
+      setSubmittingTakeIn(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (!window.XLSX) return;
+    const wb = window.XLSX.utils.book_new();
+    if (activeTab === "summary") {
+      const rows = itemWiseSummary.map(r => ({
+        "Item Name": r.itemName,
+        "Category": r.category,
+        "Fresh Qty": r.freshQty,
+        "Damage Qty": r.damageQty,
+        "Total Taken In Qty": r.totalQty,
+        "Lots Count": r.lotsCount
+      }));
+      const ws = window.XLSX.utils.json_to_sheet(rows);
+      window.XLSX.utils.book_append_sheet(wb, ws, "Store_Item_Summary");
+      window.XLSX.writeFile(wb, `Rejection_Store_Stock_Summary_${getTodayDateStr()}.xlsx`);
+      return;
+    }
+    const rows = [];
+    for (const b of displayedBatches) {
+      for (const it of b.items || []) {
+        rows.push({
+          "Status": b.status === "taken_in" ? "Taken In" : "Pending Take-In",
+          "Replacement No": b.replacementNo,
+          "Party Name": b.partyName,
+          "Parcel / Carton Qty": b.parcelQty,
+          "Receive Date": b.receiveDate,
+          "Open Date": b.openDate || "",
+          "Open Time": b.openTime || "",
+          "Item Name": it.itemName,
+          "Category": it.category,
+          "Qty": it.qty,
+          "Condition": it.condition,
+          "Item Remarks": it.remarks || "",
+          "Store Remarks": b.storeRemarks || "",
+          "Taken In At": b.takenInAt ? new Date(b.takenInAt).toLocaleString() : ""
+        });
+      }
+    }
+    const ws = window.XLSX.utils.json_to_sheet(rows);
+    window.XLSX.utils.book_append_sheet(wb, ws, activeTab === "pending" ? "Pending_Take_In" : "Taken_In_History");
+    window.XLSX.writeFile(wb, `Rejection_Store_${activeTab}_${getTodayDateStr()}.xlsx`);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+      {/* KPI Cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
+        <div
+          className="metric-card glow-cyan-card"
+          onClick={() => setActiveTab("pending")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Pending Store Take-In</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#38bdf8" }}>{stats.pendingCount}</div>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{stats.pendingQty} Pcs waiting</div>
+          </div>
+          <Clock size={26} style={{ color: "#38bdf8", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-teal-card"
+          onClick={() => setActiveTab("taken_in")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Taken In Lots</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#10b981" }}>{stats.takenInCount}</div>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{stats.takenInQty} total Pcs</div>
+          </div>
+          <CheckCircle2 size={26} style={{ color: "#10b981", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-blue-card"
+          onClick={() => setActiveTab("summary")}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Store Fresh Qty</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#10b981" }}>{stats.freshTakenIn}</div>
+          </div>
+          <PackageCheck size={26} style={{ color: "#10b981", opacity: 0.85 }} />
+        </div>
+
+        <div
+          className="metric-card glow-purple-card"
+          onClick={() => setActiveTab("summary")}
+          style={{ border: "1px solid rgba(239, 68, 68, 0.35)" }}
+        >
+          <div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Store Damage Qty</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#ef4444" }}>{stats.damageTakenIn}</div>
+          </div>
+          <Layers size={26} style={{ color: "#ef4444", opacity: 0.85 }} />
+        </div>
+      </div>
+
+      {actionMsg && (
+        <div
+          className={`alert-strip ${actionMsg.type === "error" ? "alert-danger" : ""}`}
+          style={
+            actionMsg.type === "success"
+              ? { background: "rgba(16, 185, 129, 0.12)", border: "1px solid rgba(16, 185, 129, 0.35)", color: "#10b981" }
+              : {}
+          }
+        >
+          {actionMsg.type === "error" ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+          <span>{actionMsg.text}</span>
+        </div>
+      )}
+
+      {/* Main Workboard */}
+      <div className="glass-panel" style={{ padding: "22px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => setActiveTab("pending")}
+              className={`btn btn-sm ${activeTab === "pending" ? "btn-primary" : "btn-secondary"}`}
+            >
+              Pending Take-In ({stats.pendingCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("taken_in")}
+              className={`btn btn-sm ${activeTab === "taken_in" ? "btn-primary" : "btn-secondary"}`}
+            >
+              Taken In History ({stats.takenInCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("summary")}
+              className={`btn btn-sm ${activeTab === "summary" ? "btn-primary" : "btn-secondary"}`}
+            >
+              Fresh vs Damage Stock Summary
+            </button>
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: "4px" }}>
+              {["all", "Fresh", "Damage"].map(c => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setConditionFilter(c)}
+                  className={`btn btn-sm ${conditionFilter === c ? "btn-primary" : "btn-secondary"}`}
+                >
+                  {c === "all" ? "All Cond." : c}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: "relative" }}>
+              <Search size={15} style={{ position: "absolute", left: "11px", top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                placeholder="Search party, replacement no, item..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                style={{ paddingLeft: "34px", minWidth: "240px" }}
+              />
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={handleExportExcel}
+              disabled={activeTab === "summary" ? itemWiseSummary.length === 0 : displayedBatches.length === 0}
+            >
+              <Download size={14} /> Export Excel
+            </button>
+
+            <button type="button" className="btn btn-sm btn-secondary" onClick={onRefresh} disabled={loading}>
+              <RefreshCw size={14} className={loading ? "spin-animation" : ""} />
+            </button>
+          </div>
+        </div>
+
+        {activeTab === "summary" ? (
+          itemWiseSummary.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "36px 16px", color: "var(--text-muted)" }}>
+              <Layers size={32} style={{ opacity: 0.4, marginBottom: "8px" }} />
+              <div>No taken-in items yet in Rejection Store.</div>
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table className="table align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Item Name</th>
+                    <th>Category</th>
+                    <th>Fresh Qty</th>
+                    <th>Damage Qty</th>
+                    <th>Total Taken-In Qty</th>
+                    <th>Replacement Lots</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {itemWiseSummary.map((row, idx) => (
+                    <tr key={`${row.itemName}-${row.category}`}>
+                      <td>{idx + 1}</td>
+                      <td style={{ fontWeight: 700 }}>{row.itemName}</td>
+                      <td>
+                        <span className="badge" style={{ background: "rgba(129, 140, 248, 0.16)", color: "#a5b4fc" }}>
+                          {row.category}
+                        </span>
+                      </td>
+                      <td style={{ color: "#10b981", fontWeight: 700 }}>{row.freshQty}</td>
+                      <td style={{ color: "#ef4444", fontWeight: 700 }}>{row.damageQty}</td>
+                      <td style={{ fontWeight: 800 }}>{row.totalQty}</td>
+                      <td>{row.lotsCount}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : displayedBatches.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "36px 16px", color: "var(--text-muted)" }}>
+            <FileText size={32} style={{ opacity: 0.4, marginBottom: "8px" }} />
+            <div>
+              {activeTab === "pending"
+                ? "No pending parcels awaiting Take-In. New entries appear automatically when Return Department clicks Final Submit."
+                : "No taken-in lots found."}
+            </div>
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="table align-middle mb-0">
+              <thead>
+                <tr>
+                  <th style={{ width: "36px" }}></th>
+                  <th>Replacement No</th>
+                  <th>Party Name</th>
+                  <th>Parcel Qty</th>
+                  <th>Receive Date</th>
+                  <th>Open Date & Time</th>
+                  <th>Items / Total Qty</th>
+                  <th>Fresh / Damage</th>
+                  <th>{activeTab === "pending" ? "Final Submitted At" : "Taken In At"}</th>
+                  <th style={{ textAlign: "right" }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {displayedBatches.map(b => {
+                  const isExpanded = !!expandedIds[b.id];
+                  return (
+                    <React.Fragment key={b.id}>
+                      <tr>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            style={{ padding: "3px 6px" }}
+                            onClick={() => setExpandedIds(prev => ({ ...prev, [b.id]: !prev[b.id] }))}
+                          >
+                            {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                        </td>
+                        <td style={{ fontWeight: 700, color: "var(--primary)" }}>{b.replacementNo}</td>
+                        <td style={{ fontWeight: 600 }}>{b.partyName}</td>
+                        <td>{b.parcelQty}</td>
+                        <td>{b.receiveDate}</td>
+                        <td>
+                          <div>{b.openDate || "—"}</div>
+                          <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{b.openTime || ""}</div>
+                        </td>
+                        <td>
+                          <strong>{b.totalItemsCount}</strong> items ({b.totalQty} qty)
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
+                              Fresh: {b.freshQty}
+                            </span>
+                            <span className="badge" style={{ background: "rgba(239, 68, 68, 0.16)", color: "#ef4444" }}>
+                              Damage: {b.damageQty}
+                            </span>
+                          </div>
+                        </td>
+                        <td style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                          {activeTab === "pending"
+                            ? (b.submittedAt ? new Date(b.submittedAt).toLocaleString() : "—")
+                            : (b.takenInAt ? new Date(b.takenInAt).toLocaleString() : "—")}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          {b.status === "submitted" ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => handleOpenInspect(b)}
+                            >
+                              <PackageCheck size={14} /> Inspect & Take In
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-secondary"
+                              onClick={() => handleOpenInspect(b)}
+                            >
+                              <Eye size={14} /> View Details
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={10} style={{ background: "rgba(15, 23, 42, 0.45)", padding: "12px 18px" }}>
+                            <table className="table table-sm mb-0">
+                              <thead>
+                                <tr>
+                                  <th>#</th>
+                                  <th>Item Name</th>
+                                  <th>Category</th>
+                                  <th>Qty</th>
+                                  <th>Condition</th>
+                                  <th>Remarks</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(b.items || []).map((it, idx) => (
+                                  <tr key={it.id || idx}>
+                                    <td>{idx + 1}</td>
+                                    <td style={{ fontWeight: 600 }}>{it.itemName}</td>
+                                    <td>{it.category}</td>
+                                    <td style={{ fontWeight: 700 }}>{it.qty}</td>
+                                    <td>
+                                      <span
+                                        className="badge"
+                                        style={{
+                                          background: it.condition === "Fresh" ? "rgba(16, 185, 129, 0.18)" : "rgba(239, 68, 68, 0.18)",
+                                          color: it.condition === "Fresh" ? "#10b981" : "#ef4444"
+                                        }}
+                                      >
+                                        {it.condition}
+                                      </span>
+                                    </td>
+                                    <td>{it.remarks || "—"}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                            {b.storeRemarks && (
+                              <div style={{ marginTop: "8px", fontSize: "0.82rem", color: "#10b981" }}>
+                                <strong>Store Remarks:</strong> {b.storeRemarks}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Inspect & Take In Modal */}
+      {inspectBatch && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.7)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: "16px"
+          }}
+          onClick={() => setInspectBatch(null)}
+        >
+          <div
+            className="glass-panel"
+            style={{ maxWidth: "780px", width: "100%", maxHeight: "90vh", overflowY: "auto", padding: "24px" }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <PackageCheck size={24} style={{ color: "var(--primary)" }} />
+                <div>
+                  <h4 style={{ margin: 0 }}>
+                    {inspectBatch.status === "submitted" ? "Inspect & Take In Return Lot" : "Taken-In Lot Details"}
+                  </h4>
+                  <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                    Replacement #{inspectBatch.replacementNo} • {inspectBatch.partyName}
+                  </span>
+                </div>
+              </div>
+              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setInspectBatch(null)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px", marginBottom: "16px", padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.84rem" }}>
+              <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Party Name</span><strong>{inspectBatch.partyName}</strong></div>
+              <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Replacement No</span><strong>{inspectBatch.replacementNo}</strong></div>
+              <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Parcel / Carton Qty</span><strong>{inspectBatch.parcelQty}</strong></div>
+              <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Receive Date</span><strong>{inspectBatch.receiveDate}</strong></div>
+              <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Open Date & Time</span><strong>{inspectBatch.openDate || "—"} {inspectBatch.openTime || ""}</strong></div>
+              <div>
+                <span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Fresh / Damage</span>
+                <strong style={{ color: "#10b981" }}>{inspectBatch.freshQty} Fresh</strong> / <strong style={{ color: "#ef4444" }}>{inspectBatch.damageQty} Dmg</strong>
+              </div>
+            </div>
+
+            <div style={{ overflowX: "auto", marginBottom: "16px" }}>
+              <table className="table table-sm align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Item Name</th>
+                    <th>Category</th>
+                    <th>Qty</th>
+                    <th>Condition</th>
+                    <th>Remarks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(inspectBatch.items || []).map((it, idx) => (
+                    <tr key={it.id || idx}>
+                      <td>{idx + 1}</td>
+                      <td style={{ fontWeight: 600 }}>{it.itemName}</td>
+                      <td>{it.category}</td>
+                      <td style={{ fontWeight: 700 }}>{it.qty}</td>
+                      <td>
+                        <span
+                          className="badge"
+                          style={{
+                            background: it.condition === "Fresh" ? "rgba(16, 185, 129, 0.18)" : "rgba(239, 68, 68, 0.18)",
+                            color: it.condition === "Fresh" ? "#10b981" : "#ef4444"
+                          }}
+                        >
+                          {it.condition}
+                        </span>
+                      </td>
+                      <td>{it.remarks || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {inspectBatch.status === "submitted" ? (
+              <>
+                <div style={{ marginBottom: "16px" }}>
+                  <label className="form-label">Rejection Store Remarks (Optional)</label>
+                  <textarea
+                    className="form-control"
+                    rows={2}
+                    placeholder="Add store verification / rack / take-in notes..."
+                    value={storeRemarks}
+                    onChange={e => setStoreRemarks(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                  <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)} disabled={submittingTakeIn}>
+                    Cancel
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleConfirmTakeIn} disabled={submittingTakeIn}>
+                    <CheckCircle2 size={16} /> {submittingTakeIn ? "Taking In..." : "Confirm Take In to Store"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", paddingTop: "10px", borderTop: "1px solid var(--border-glass)" }}>
+                <div style={{ fontSize: "0.84rem", color: "#10b981" }}>
+                  Taken in on {inspectBatch.takenInAt ? new Date(inspectBatch.takenInAt).toLocaleString() : "—"}
+                  {inspectBatch.storeRemarks ? ` • Remarks: ${inspectBatch.storeRemarks}` : ""}
+                </div>
+                <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)}>
+                  Close
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

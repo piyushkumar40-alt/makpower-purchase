@@ -25,6 +25,7 @@ import {
   initialImsTransactions,
   initialSchemes
 } from "./src/mockData.js";
+import { setupReturnSystemPg, ensureLocalReturnData, createReturnSystemRouter } from "./returnSystem.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -464,7 +465,7 @@ function formatItemForResponse(item) {
 
 // Automatically invalidate full-state cache on any mutating request
 app.use((req, res, next) => {
-  if (req.method !== "GET" && req.path.startsWith("/api") && !req.path.startsWith("/api/audit-logs") && !req.path.startsWith("/api/auth")) {
+  if (req.method !== "GET" && req.path.startsWith("/api") && !req.path.startsWith("/api/audit-logs") && !req.path.startsWith("/api/auth") && !req.path.startsWith("/api/returns")) {
     invalidateStateCache();
   }
   next();
@@ -881,6 +882,7 @@ function readLocalJson() {
         currentStock: 0
       };
     });
+    ensureLocalReturnData(defaultData);
     fs.writeFileSync(DB_FILE, JSON.stringify(defaultData, null, 2));
     return defaultData;
   }
@@ -1016,10 +1018,11 @@ function readLocalJson() {
       data.users[adminIdx].email = data.users[adminIdx].email || "admin@demo.com";
       data.users[adminIdx].status = "active";
     }
+    ensureLocalReturnData(data);
     return data;
   } catch (e) {
     console.error("Error reading db.json, returning default mock data:", e.message);
-    return {
+    const fallbackData = {
       users: initialUsers.map(u => ({ ...u, status: "active" })),
       vendors: initialVendors,
       requests: initialRequests,
@@ -1036,6 +1039,8 @@ function readLocalJson() {
         redirectUrl: "https://www.google.com"
       }
     };
+    ensureLocalReturnData(fallbackData);
+    return fallbackData;
   }
 }
 
@@ -1952,6 +1957,9 @@ async function setupPgDatabase() {
       await pool.query('INSERT INTO settings ("key", "value") VALUES ($1, $2)', ["redirectUrl", "https://www.google.com"]);
       console.log("Default settings seeded in PG database.");
     }
+
+    // Setup isolated Return & Rejection System tables & department accounts
+    await setupReturnSystemPg(pool);
 
     // Auto-sync 4-Month Party Category Sales asynchronously in background on startup (non-blocking)
     syncPartyCategoryMonthlySales().catch(syncErr => {
@@ -9645,6 +9653,14 @@ app.post("/api/settings/force-refresh", async (req, res) => {
     res.json({ success: true, forceRefreshTimestamp: ts });
   }
 });
+
+// Mount completely isolated Return & Rejection Items System API
+app.use("/api/returns", createReturnSystemRouter({
+  getPool: () => pool,
+  isPg: () => isPg,
+  readLocalJson,
+  writeLocalJson
+}));
 
 // Serve frontend compiled client assets in production
 app.use(express.static(path.join(__dirname, "dist"), {
