@@ -14,6 +14,7 @@ import ItemDetailModal from "./components/ItemDetailModal";
 import HomePage from "./components/HomePage";
 import CrmDashboard from "./components/CrmDashboard";
 import ImsDashboard from "./components/ImsDashboard";
+import ReturnRejectionWorkspace from "./components/returns/ReturnRejectionWorkspace";
 import ChangePasswordModal, { isWeakPassword } from "./components/ChangePasswordModal";
 import UserProfileModal, { PhonePromptModal } from "./components/UserProfileModal";
 import GlobalDataLoadingOverlay from "./components/GlobalDataLoadingOverlay";
@@ -150,14 +151,17 @@ export default function App() {
   };
 
   // Persistent Browser Cache: Hydrate state synchronously on frame-0 for instant open
+  const isReturnSystemAccount = (u) => Boolean(u && (u.role === "return_dept" || u.role === "rejection_dept" || u.isReturnSystemUser));
+
   const savedUserOnStartup = (() => {
     try {
       const s = localStorage.getItem("makpower_current_user");
       return s ? JSON.parse(s) : null;
     } catch (e) { return null; }
   })();
-  const initialCacheSnapshot = getInitialSyncCache(savedUserOnStartup || "rahul");
-  const hasPreloadedCache = Boolean(initialCacheSnapshot?.requests && initialCacheSnapshot.requests.length > 0);
+  const isSavedReturnUser = isReturnSystemAccount(savedUserOnStartup);
+  const initialCacheSnapshot = isSavedReturnUser ? null : getInitialSyncCache(savedUserOnStartup || "rahul");
+  const hasPreloadedCache = isSavedReturnUser ? true : Boolean(initialCacheSnapshot?.requests && initialCacheSnapshot.requests.length > 0);
 
   const [users, setUsers] = useState(() => {
     if (initialCacheSnapshot?.users && initialCacheSnapshot.users.length > 0) {
@@ -264,7 +268,7 @@ export default function App() {
 
   // Check on dashboard open if logged-in user does not have a phone number (ask first, not compulsory, can skip)
   useEffect(() => {
-    if (currentUser && currentUser.id) {
+    if (currentUser && currentUser.id && !isReturnSystemAccount(currentUser)) {
       const hasPhone = Boolean(currentUser.phone && String(currentUser.phone).trim());
       if (!hasPhone) {
         const skipped = sessionStorage.getItem(`makpower_phone_skipped_${currentUser.id}`);
@@ -293,7 +297,7 @@ export default function App() {
 
   // Check on mount if logged-in user has a weak password
   useEffect(() => {
-    if (currentUser && currentUser.id) {
+    if (currentUser && currentUser.id && !isReturnSystemAccount(currentUser)) {
       if (isWeakPassword(currentUser.password)) {
         const skipped = sessionStorage.getItem(`skipped_weak_pwd_${currentUser.id}`);
         if (!skipped) {
@@ -339,7 +343,7 @@ export default function App() {
   const loadedModulesRef = React.useRef(new Set());
 
   const pullModuleData = React.useCallback(async (moduleKey, force = false, options = {}) => {
-    if (!moduleKey) return;
+    if (!moduleKey || isReturnSystemAccount(currentUser)) return;
     const isSilent = Boolean(options?.silent || (typeof force === "object" && force?.silent));
     const pullKey = typeof force === "object" && force !== null ? `${moduleKey}_${force.startDate || ""}_${force.endDate || ""}` : moduleKey;
     if (!force && loadedModulesRef.current.has(moduleKey) && !activePullPromisesRef.current[pullKey]) {
@@ -581,6 +585,7 @@ export default function App() {
         const u = JSON.parse(savedUser);
         const r = (u.role || "").toLowerCase();
         const d = (u.designation || "").toLowerCase();
+        if (r === "return_dept" || r === "rejection_dept" || u.isReturnSystemUser) return "returns";
         if (r === "superadmin") return "admin";
         if (r === "crm" || r === "asm" || r === "tsm" || r === "rsm") return "crm";
         if (r === "owner") return "owner";
@@ -598,7 +603,8 @@ export default function App() {
     if (currentUser && activeView === "login") {
       const r = (currentUser.role || "").toLowerCase();
       const d = (currentUser.designation || "").toLowerCase();
-      if (r === "superadmin") setActiveView("admin");
+      if (r === "return_dept" || r === "rejection_dept" || currentUser.isReturnSystemUser) setActiveView("returns");
+      else if (r === "superadmin") setActiveView("admin");
       else if (r === "crm" || r === "asm" || r === "tsm" || r === "rsm") setActiveView("crm");
       else if (r === "owner") setActiveView("owner");
       else if (r === "rahul" || currentUser.id === "u-rahul" || d.includes("mark purchase") || d.includes("accounts")) setActiveView("rahul");
@@ -639,6 +645,10 @@ export default function App() {
   const handleGoHome = () => {
     if (!currentUser) {
       setActiveView("login");
+      return;
+    }
+    if (isReturnSystemAccount(currentUser)) {
+      setActiveView("returns");
       return;
     }
     setActiveView("home");
@@ -1406,7 +1416,7 @@ export default function App() {
 
     // Safety timeout: if data is still empty after 12s, allow user to proceed safely
     const safetyTimer = setTimeout(async () => {
-      if (currentUser && isMounted) {
+      if (currentUser && !isReturnSystemAccount(currentUser) && isMounted) {
         console.warn("[Network Safety] /api/state taking longer. Triggering rescue snapshot pull...");
         try {
           await handleDirectPull();
@@ -1417,6 +1427,12 @@ export default function App() {
     }, 12000);
 
     async function loadData(isInterval = false) {
+      if (isReturnSystemAccount(currentUser)) {
+        setLoading(false);
+        setInitialLoadComplete(true);
+        finishLoading();
+        return;
+      }
       if (isFetchingDataRef.current) return;
       isFetchingDataRef.current = true;
 
@@ -1649,7 +1665,7 @@ export default function App() {
     let sseReconnectTimer = null;
 
     const setupLiveStream = () => {
-      if (typeof window === "undefined" || !window.EventSource || !currentUser) return;
+      if (typeof window === "undefined" || !window.EventSource || !currentUser || isReturnSystemAccount(currentUser)) return;
       try {
         eventSource = new EventSource("/api/events");
         eventSource.onmessage = (e) => {
@@ -1955,6 +1971,7 @@ export default function App() {
 
   // High-speed direct snapshot pull (bypasses full aggregation for fast recovery)
   const handleDirectPull = React.useCallback(async () => {
+    if (isReturnSystemAccount(currentUser)) return;
     setIsMasterDataSilentlyLoading(true);
     try {
       const cacheBuster = Date.now();
@@ -2230,7 +2247,7 @@ export default function App() {
       return { success: true };
     }
 
-    // Fallback check against isolated Return & Rejection System accounts (/returns)
+    // Fallback check against isolated Return & Rejection System accounts (same portal, zero heavy data pull)
     try {
       const retRes = await fetch("/api/returns/auth/login", {
         method: "POST",
@@ -2240,9 +2257,20 @@ export default function App() {
       if (retRes.ok) {
         const retData = await retRes.json();
         if (retData?.success && retData.token && retData.user) {
+          const returnUserObj = {
+            ...retData.user,
+            role: retData.user.department,
+            email: retData.user.email || retData.user.username,
+            designation: retData.user.department === "return_dept" ? "Return Department" : "Rejection Department",
+            returnToken: retData.token,
+            isReturnSystemUser: true
+          };
           localStorage.setItem("ret_sys_token", retData.token);
           localStorage.setItem("ret_sys_user", JSON.stringify(retData.user));
-          window.location.href = "/returns";
+          setCurrentUser(returnUserObj);
+          setLoading(false);
+          setInitialLoadComplete(true);
+          setActiveView("returns");
           return { success: true };
         }
       }
@@ -2273,6 +2301,8 @@ export default function App() {
     localStorage.removeItem("makpower_nitin_tab");
     localStorage.removeItem("makpower_rahul_tab");
     localStorage.removeItem("makpower_coord_tab");
+    localStorage.removeItem("ret_sys_token");
+    localStorage.removeItem("ret_sys_user");
     setCurrentUser(null);
     setActiveView("login");
   };
@@ -4303,7 +4333,17 @@ const cancelRequests = async (requestIds, reason = "") => {
 
           {/* Desktop Navigation Links */}
           <div className="nav-links" style={{ display: "flex", alignItems: "center", gap: "22px" }}>
-            {currentUser && (
+            {currentUser && isReturnSystemAccount(currentUser) && (
+              <button
+                onClick={() => setActiveView("returns")}
+                className={`nav-tab-item ${activeView === "returns" ? "active" : ""}`}
+                style={{ color: "#f59e0b", fontWeight: 700 }}
+              >
+                {currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}
+              </button>
+            )}
+
+            {currentUser && !isReturnSystemAccount(currentUser) && (
               <>
                 {!["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
                   <button 
@@ -4360,6 +4400,16 @@ const cancelRequests = async (requestIds, reason = "") => {
                     Purchases Workboard
                   </button>
                 )}
+
+                {currentUser?.role === "superadmin" && (
+                  <button 
+                    onClick={() => setActiveView("returns")} 
+                    className={`nav-tab-item ${activeView === "returns" ? "active" : ""}`}
+                    style={{ color: "#f59e0b", fontWeight: 700 }}
+                  >
+                    Return &amp; Rejection
+                  </button>
+                )}
                 
                 {currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
                   <button 
@@ -4377,7 +4427,7 @@ const cancelRequests = async (requestIds, reason = "") => {
               </>
             )}
 
-            {(!currentUser || (!["crm", "asm", "tsm", "rsm"].includes(currentUser.role))) && (
+            {(!currentUser || (!["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && !isReturnSystemAccount(currentUser))) && (
               <button 
                 onClick={() => setActiveView("requester")} 
                 className={`nav-tab-item ${activeView === "requester" ? "active" : ""}`}
@@ -4386,7 +4436,7 @@ const cancelRequests = async (requestIds, reason = "") => {
               </button>
             )}
 
-            {currentUser && currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
+            {currentUser && currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && !isReturnSystemAccount(currentUser) && (
               <button 
                 onClick={() => setActiveView("itemcatalog")} 
                 className={`nav-tab-item ${activeView === "itemcatalog" ? "active" : ""}`}
@@ -4444,6 +4494,7 @@ const cancelRequests = async (requestIds, reason = "") => {
             </div>
 
             {/* Global Universal Refresh Data Button */}
+            {!isReturnSystemAccount(currentUser) && (
             <button
               type="button"
               onClick={handleRefreshAllData}
@@ -4481,6 +4532,7 @@ const cancelRequests = async (requestIds, reason = "") => {
               />
               <span>{isRefreshingData ? "Refreshing..." : (refreshSuccessMsg || "Refresh Data")}</span>
             </button>
+            )}
             
             {/* Mode Switcher Toggle Pill */}
             <div 
@@ -4836,6 +4888,7 @@ const cancelRequests = async (requestIds, reason = "") => {
             </div>
 
             {/* Mobile Refresh Data Action */}
+            {!isReturnSystemAccount(currentUser) && (
             <div style={{ padding: "0 16px 10px 16px" }}>
               <button
                 type="button"
@@ -4864,9 +4917,19 @@ const cancelRequests = async (requestIds, reason = "") => {
                 <span>{isRefreshingData ? "Refreshing Data..." : (refreshSuccessMsg || "Refresh Whole Data")}</span>
               </button>
             </div>
+            )}
 
             <div className="mobile-nav-list">
-              {currentUser && (
+              {currentUser && isReturnSystemAccount(currentUser) && (
+                <button
+                  onClick={() => { setActiveView("returns"); setMobileMenuOpen(false); }}
+                  className={`mobile-nav-item ${activeView === "returns" ? "active" : ""}`}
+                >
+                  <RefreshCw size={18} /> <span>{currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}</span>
+                </button>
+              )}
+
+              {currentUser && !isReturnSystemAccount(currentUser) && (
                 <>
                   {!["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
                     <button 
@@ -4912,6 +4975,15 @@ const cancelRequests = async (requestIds, reason = "") => {
                       <BarChart2 size={18} /> <span>Purchases Workboard</span>
                     </button>
                   )}
+
+                  {currentUser?.role === "superadmin" && (
+                    <button 
+                      onClick={() => { setActiveView("returns"); setMobileMenuOpen(false); }} 
+                      className={`mobile-nav-item ${activeView === "returns" ? "active" : ""}`}
+                    >
+                      <RefreshCw size={18} /> <span>Return &amp; Rejection</span>
+                    </button>
+                  )}
                   
                   {currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
                     <button 
@@ -4930,7 +5002,7 @@ const cancelRequests = async (requestIds, reason = "") => {
                 </>
               )}
 
-              {(!currentUser || (!["crm", "asm", "tsm", "rsm"].includes(currentUser.role))) && (
+              {(!currentUser || (!["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && !isReturnSystemAccount(currentUser))) && (
                 <button 
                   onClick={() => { setActiveView("requester"); setMobileMenuOpen(false); }} 
                   className={`mobile-nav-item ${activeView === "requester" ? "active" : ""}`}
@@ -4939,7 +5011,7 @@ const cancelRequests = async (requestIds, reason = "") => {
                 </button>
               )}
 
-              {currentUser && currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && (
+              {currentUser && currentUser.role !== "superadmin" && !["crm", "asm", "tsm", "rsm"].includes(currentUser.role) && !isReturnSystemAccount(currentUser) && (
                 <button 
                   onClick={() => { setActiveView("itemcatalog"); setMobileMenuOpen(false); }} 
                   className={`mobile-nav-item ${activeView === "itemcatalog" ? "active" : ""}`}
@@ -5301,7 +5373,13 @@ const cancelRequests = async (requestIds, reason = "") => {
           />
         )}
 
-        {(activeView === "dashboard" || (currentUser && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims"].includes(activeView))) && (
+        {activeView === "returns" && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
+          <div style={{ flex: 1, padding: "24px", maxWidth: "1400px", margin: "0 auto", width: "100%" }}>
+            <ReturnRejectionWorkspace currentUser={currentUser} />
+          </div>
+        )}
+
+        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns"].includes(activeView))) && (
           <PurchaserDashboard 
             onRefreshData={handleRefreshAllData}
             isRefreshingData={isRefreshingData}

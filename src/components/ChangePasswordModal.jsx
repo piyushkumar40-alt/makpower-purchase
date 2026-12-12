@@ -119,14 +119,31 @@ export default function ChangePasswordModal({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/users/update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: currentUser.id,
-          updates: { password: cleanNew }
-        })
-      });
+      const isReturnSysUser =
+        currentUser?.isReturnSystemUser ||
+        currentUser?.role === "return_dept" ||
+        currentUser?.role === "rejection_dept";
+
+      const res = isReturnSysUser
+        ? await fetch("/api/returns/auth/change-password", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${currentUser?.returnToken || localStorage.getItem("ret_sys_token") || ""}`
+            },
+            body: JSON.stringify({
+              currentPassword: cleanCurrent,
+              newPassword: cleanNew
+            })
+          })
+        : await fetch("/api/users/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: currentUser.id,
+              updates: { password: cleanNew }
+            })
+          });
 
       const data = await res.json();
       if (data.success) {

@@ -908,21 +908,31 @@ export default function SuperAdminDashboard({
   const [pSuccess, setPSuccess] = useState("");
   const [staffFilterTab, setStaffFilterTab] = useState("all");
   const [returnUsers, setReturnUsers] = useState([]);
+  const [returnUsersError, setReturnUsersError] = useState("");
 
-  const fetchReturnUsers = useCallback(async () => {
-    const adminId = currentUser?.id || currentUserId || "u-admin";
+  const fetchReturnUsers = useCallback(async (isRetry = false) => {
+    const adminId = currentUser?.id || currentUser?.email || currentUserId || "u-admin";
     try {
-      const res = await fetch(`/api/returns/admin/users?adminId=${encodeURIComponent(adminId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success && Array.isArray(data.users)) {
-          setReturnUsers(data.users);
+      setReturnUsersError("");
+      const res = await fetch(`/api/returns/admin/users?adminId=${encodeURIComponent(adminId)}&_t=${Date.now()}`);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && Array.isArray(data.users)) {
+        setReturnUsers(data.users);
+        if (data.users.length === 0 && !isRetry) {
+          setTimeout(() => fetchReturnUsers(true), 1500);
         }
+      } else {
+        setReturnUsersError(data?.error || `Failed to load Rejection accounts (HTTP ${res.status}).`);
       }
     } catch (err) {
+      setReturnUsersError("Network error loading Rejection accounts.");
       console.warn("Failed to load Return & Rejection accounts:", err);
     }
-  }, [currentUser?.id, currentUserId]);
+  }, [currentUser?.id, currentUser?.email, currentUserId]);
+
+  useEffect(() => {
+    fetchReturnUsers();
+  }, [fetchReturnUsers]);
 
   useEffect(() => {
     if (subTab === "purchasers") {
@@ -1569,17 +1579,30 @@ export default function SuperAdminDashboard({
                     fontSize: "0.8rem"
                   }}>
                     <span style={{ color: "var(--text-main)" }}>
-                      Separate Return &amp; Rejection System accounts (<code>return_users</code> table).
+                      {returnUsersError
+                        ? <span style={{ color: "#f87171" }}>{returnUsersError}</span>
+                        : "Return & Rejection System accounts (separate database tables, same portal login)."}
                     </span>
-                    <a
-                      href="/returns"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-sm btn-primary"
-                      style={{ textDecoration: "none", fontSize: "0.75rem" }}
-                    >
-                      <ExternalLink size={12} /> Open /returns Portal
-                    </a>
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <button
+                        type="button"
+                        onClick={() => fetchReturnUsers()}
+                        className="btn btn-sm btn-secondary"
+                        style={{ fontSize: "0.75rem" }}
+                      >
+                        <RefreshCw size={12} /> Refresh
+                      </button>
+                      {onNavigateView && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateView("returns")}
+                          className="btn btn-sm btn-primary"
+                          style={{ fontSize: "0.75rem" }}
+                        >
+                          Manage Return &amp; Rejection
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1632,7 +1655,7 @@ export default function SuperAdminDashboard({
                               </span>
                               {isRejectionCategory && (
                                 <span className="badge" style={{ fontSize: "0.64rem", padding: "2px 7px", background: "rgba(245, 158, 11, 0.12)", color: "#fbbf24", border: "1px solid rgba(245, 158, 11, 0.25)", fontWeight: 700 }}>
-                                  🔄 /returns
+                                  🔄 Return &amp; Rejection
                                 </span>
                               )}
                               {(staff.role === "asm" || staff.role === "tsm" || staff.role === "rsm") && (
@@ -1918,8 +1941,8 @@ export default function SuperAdminDashboard({
                                 <option value="nitin">📦 Packing</option>
                                 <option value="rahul">📊 Accts (Rahul)</option>
                                 <option value="coordinator">🚚 Logistics Coordinator</option>
-                                <option value="return_dept">📥 Return Department (/returns)</option>
-                                <option value="rejection_dept">🏬 Rejection Store / Department (/returns)</option>
+                                <option value="return_dept">📥 Return Department (Open &amp; Check)</option>
+                                <option value="rejection_dept">🏬 Rejection Store / Department (Take In)</option>
                                 <option value="superadmin">⚡ System Admin</option>
                               </select>
                             </div>
@@ -2198,8 +2221,8 @@ export default function SuperAdminDashboard({
                       <option value="nitin">📦 Packing (Nitin)</option>
                       <option value="rahul">📊 Accts (Rahul)</option>
                       <option value="coordinator">🚚 Logistics PC</option>
-                      <option value="return_dept">📥 Return Department (/returns)</option>
-                      <option value="rejection_dept">🏬 Rejection Store / Department (/returns)</option>
+                      <option value="return_dept">📥 Return Department (Open &amp; Check)</option>
+                      <option value="rejection_dept">🏬 Rejection Store / Department (Take In)</option>
                       <option value="owner">👑 Owner (Executive Dashboard)</option>
                     </select>
                   </div>

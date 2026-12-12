@@ -223,6 +223,27 @@ export async function setupReturnSystemPg(pool) {
 export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLocalJson }) {
   const router = express.Router();
   const returnSseClients = new Set();
+  let pgInitPromise = null;
+  let pgInitDone = false;
+
+  router.use(async (req, res, next) => {
+    if (isPg() && !pgInitDone) {
+      try {
+        if (!pgInitPromise) {
+          pgInitPromise = setupReturnSystemPg(getPool())
+            .then(() => { pgInitDone = true; })
+            .catch(err => {
+              pgInitPromise = null;
+              throw err;
+            });
+        }
+        await pgInitPromise;
+      } catch (err) {
+        console.error("Return System lazy PG init error:", err.message);
+      }
+    }
+    next();
+  });
 
   function broadcastReturnEvent(eventData = {}) {
     if (returnSseClients.size === 0) return;
@@ -266,39 +287,87 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     return (data.returnUsers || []).find(u => u.id === id) || null;
   }
 
+  async function resolveSuperAdminUser(identifier) {
+    const clean = String(identifier || "").trim();
+    if (!clean) return null;
+    if (isPg()) {
+      const uRes = await getPool().query(
+        `SELECT "id", "name", "email", "role", "status" FROM users
+         WHERE ("id" = $1 OR LOWER(TRIM(COALESCE("email", ''))) = LOWER($1))
+           AND "role" = 'superadmin'
+           AND COALESCE("status", 'active') <> 'inactive'
+         LIMIT 1`,
+        [clean]
+      );
+      return uRes.rows[0] || null;
+    }
+    const data = readLocalJson();
+    return (data.users || []).find(
+      u =>
+        u.role === "superadmin" &&
+        u.status !== "inactive" &&
+        (u.id === clean || String(u.email || "").trim().toLowerCase() === clean.toLowerCase())
+    ) || null;
+  }
+
   async function requireReturnAuth(req, res, next) {
     const authHeader = req.headers.authorization || "";
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : (req.query.token || "");
-    const decoded = verifyToken(token);
-    if (!decoded || !decoded.id) {
-      return res.status(401).json({ success: false, error: "Authentication required for Return System." });
-    }
-    try {
-      const user = await findUserById(decoded.id);
-      if (!user || user.status === "inactive") {
-        return res.status(401).json({ success: false, error: "Account not active or not found." });
+    if (token) {
+      const decoded = verifyToken(token);
+      if (!decoded || !decoded.id) {
+        return res.status(401).json({ success: false, error: "Authentication required for Return System." });
       }
-      req.returnUser = {
-        id: user.id,
-        username: user.username,
-        name: user.name,
-        department: user.department
-      };
-      next();
-    } catch (err) {
-      console.error("Return auth verification error:", err.message);
-      return res.status(500).json({ success: false, error: "Authentication verification failed." });
+      try {
+        const user = await findUserById(decoded.id);
+        if (!user || user.status === "inactive") {
+          return res.status(401).json({ success: false, error: "Account not active or not found." });
+        }
+        req.returnUser = {
+          id: user.id,
+          username: user.username,
+          name: user.name,
+          department: user.department,
+          isSuperAdmin: false
+        };
+        return next();
+      } catch (err) {
+        console.error("Return auth verification error:", err.message);
+        return res.status(500).json({ success: false, error: "Authentication verification failed." });
+      }
     }
+
+    const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+    if (adminIdentifier) {
+      try {
+        const adminRow = await resolveSuperAdminUser(adminIdentifier);
+        if (adminRow) {
+          req.returnUser = {
+            id: adminRow.id,
+            username: adminRow.email || adminRow.id,
+            name: adminRow.name || "Super Admin",
+            department: "superadmin",
+            isSuperAdmin: true
+          };
+          return next();
+        }
+      } catch (err) {
+        console.error("Return SuperAdmin auth error:", err.message);
+        return res.status(500).json({ success: false, error: "Authentication verification failed." });
+      }
+    }
+
+    return res.status(401).json({ success: false, error: "Authentication required for Return System." });
   }
 
   function requireDepartment(dept) {
     return (req, res, next) => {
-      if (!req.returnUser || req.returnUser.department !== dept) {
+      if (!req.returnUser || (req.returnUser.department !== dept && !req.returnUser.isSuperAdmin)) {
         return res.status(403).json({
           success: false,
           error: dept === "return_dept"
-            ? "Only Return Department can perform this action."
-            : "Only Rejection Department / Store can perform this action."
+            ? "Only Return Department or Admin can perform this action."
+            : "Only Rejection Department / Store or Admin can perform this action."
         });
       }
       next();
@@ -455,11 +524,23 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     };
   }
 
-  // SSE stream for real-time updates between Return Dept & Rejection Store
-  router.get("/events", (req, res) => {
+  // SSE stream for real-time updates between Return Dept, Rejection Store & Admin
+  router.get("/events", async (req, res) => {
     const token = req.query.token || "";
-    const decoded = verifyToken(token);
-    if (!decoded || !decoded.id) {
+    const adminId = req.query.adminId || "";
+    let authorized = false;
+    if (token) {
+      const decoded = verifyToken(token);
+      if (decoded && decoded.id) authorized = true;
+    } else if (adminId) {
+      try {
+        const adminRow = await resolveSuperAdminUser(adminId);
+        if (adminRow) authorized = true;
+      } catch {
+        authorized = false;
+      }
+    }
+    if (!authorized) {
       return res.status(401).end();
     }
     res.setHeader("Content-Type", "text/event-stream");
@@ -509,18 +590,9 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       return res.status(403).json({ success: false, error: "SuperAdmin verification required." });
     }
     try {
-      if (isPg()) {
-        const uRes = await getPool().query(`SELECT "id", "role", "status" FROM users WHERE "id" = $1 LIMIT 1`, [adminId]);
-        const adminRow = uRes.rows[0];
-        if (!adminRow || adminRow.role !== "superadmin" || adminRow.status === "inactive") {
-          return res.status(403).json({ success: false, error: "Only SuperAdmin can manage Return & Rejection accounts." });
-        }
-      } else {
-        const data = readLocalJson();
-        const adminRow = (data.users || []).find(u => u.id === adminId);
-        if (!adminRow || adminRow.role !== "superadmin" || adminRow.status === "inactive") {
-          return res.status(403).json({ success: false, error: "Only SuperAdmin can manage Return & Rejection accounts." });
-        }
+      const adminRow = await resolveSuperAdminUser(adminId);
+      if (!adminRow) {
+        return res.status(403).json({ success: false, error: "Only SuperAdmin can manage Return & Rejection accounts." });
       }
       next();
     } catch (err) {
@@ -960,16 +1032,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   });
 
-  // 9. DELETE /api/returns/batches/:id - Delete draft only (Return Dept only)
+  // 9. DELETE /api/returns/batches/:id - Delete draft (or any batch for SuperAdmin)
   router.delete("/batches/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
     try {
       const { id } = req.params;
+      const isAdmin = Boolean(req.returnUser?.isSuperAdmin);
       if (isPg()) {
         const existingRes = await getPool().query(`SELECT "status" FROM return_batches WHERE "id" = $1`, [id]);
         if (existingRes.rows.length === 0) {
-          return res.status(404).json({ success: false, error: "Draft not found." });
+          return res.status(404).json({ success: false, error: "Entry not found." });
         }
-        if (existingRes.rows[0].status !== "draft") {
+        if (!isAdmin && existingRes.rows[0].status !== "draft") {
           return res.status(400).json({ success: false, error: "Only Draft entries can be deleted." });
         }
         await getPool().query(`DELETE FROM return_batches WHERE "id" = $1`, [id]);
@@ -977,8 +1050,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         const data = readLocalJson();
         ensureLocalReturnData(data);
         const existing = data.returnBatches.find(b => b.id === id);
-        if (!existing) return res.status(404).json({ success: false, error: "Draft not found." });
-        if (existing.status !== "draft") {
+        if (!existing) return res.status(404).json({ success: false, error: "Entry not found." });
+        if (!isAdmin && existing.status !== "draft") {
           return res.status(400).json({ success: false, error: "Only Draft entries can be deleted." });
         }
         data.returnBatches = data.returnBatches.filter(b => b.id !== id);

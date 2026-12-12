@@ -536,6 +536,7 @@ async function initDatabase() {
       console.log("PostgreSQL database connected successfully.");
       try {
         await ensureCoreDatabaseSchema();
+        await setupReturnSystemPg(pool);
       } catch (coreErr) {
         console.warn("Non-fatal ensureCoreDatabaseSchema notice:", coreErr.message);
       }

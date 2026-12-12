@@ -149,7 +149,7 @@ export default function LoginPage({ onLogin, onEnterAsGuest, users }) {
         </form>
 
         {/* Guest access */}
-        <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "24px", borderTop: "1px solid var(--border-glass)", paddingTop: "20px" }}>
+        <div style={{ display: "flex", justifyContent: "center", marginTop: "24px", borderTop: "1px solid var(--border-glass)", paddingTop: "20px" }}>
           <button 
             onClick={onEnterAsGuest} 
             className="btn btn-secondary btn-sm"
@@ -157,13 +157,6 @@ export default function LoginPage({ onLogin, onEnterAsGuest, users }) {
           >
             <CornerDownRight size={14} /> Submit a Purchase Request (No Login)
           </button>
-          <a
-            href="/returns"
-            className="btn btn-secondary btn-sm"
-            style={{ width: "100%", justifyContent: "center", textDecoration: "none", borderColor: "rgba(56, 189, 248, 0.35)", color: "var(--primary)" }}
-          >
-            <CornerDownRight size={14} /> Return &amp; Rejection System (/returns)
-          </a>
         </div>
 
       </div>
