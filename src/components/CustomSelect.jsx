@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Check, Search, X } from "lucide-react";
 
@@ -27,7 +27,12 @@ export default function CustomSelect({
   menuWidth = "100%",
   dropdownPlacement = "auto", // "auto" | "bottom" | "top"
   portal = false, // renders via React portal to document.body (prevents clipping in tables/modals)
-  displayCustomValue = true // if value doesn't match an option value/label, still display it instead of blank placeholder
+  displayCustomValue = true, // if value doesn't match an option value/label, still display it instead of blank placeholder
+  triggerRef = null,
+  selectOnTab = false,
+  openOnType = false,
+  onSelectComplete = null,
+  onTabNext = null
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -139,14 +144,23 @@ export default function CustomSelect({
   }, [isOpen, portal, updatePlacement]);
 
   // Open / Close handlers
+  const openMenuWithQuery = (initialQuery = "") => {
+    if (disabled) return;
+    updatePlacement();
+    setIsOpen(true);
+    setSearchQuery(initialQuery);
+    if (initialQuery) {
+      setHighlightedIndex(0);
+    } else {
+      const selIdx = filteredOptions.findIndex(o => o.value === String(value));
+      setHighlightedIndex(selIdx >= 0 ? selIdx : 0);
+    }
+  };
+
   const handleToggle = () => {
     if (disabled) return;
     if (!isOpen) {
-      updatePlacement();
-      setIsOpen(true);
-      setSearchQuery("");
-      const selIdx = filteredOptions.findIndex(o => o.value === String(value));
-      setHighlightedIndex(selIdx >= 0 ? selIdx : 0);
+      openMenuWithQuery("");
     } else {
       setIsOpen(false);
     }
@@ -205,6 +219,19 @@ export default function CustomSelect({
       if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
         e.preventDefault();
         handleToggle();
+      } else if (e.key === "Tab" && !e.shiftKey && onTabNext) {
+        e.preventDefault();
+        onTabNext();
+      } else if (
+        openOnType &&
+        isSearchable &&
+        e.key.length === 1 &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        openMenuWithQuery(e.key);
       }
       return;
     }
@@ -218,23 +245,44 @@ export default function CustomSelect({
         e.preventDefault();
         setHighlightedIndex(prev => (prev > 0 ? prev - 1 : filteredOptions.length - 1));
         break;
-      case "Enter":
+      case "Enter": {
         e.preventDefault();
-        if (highlightedIndex >= 0 && highlightedIndex < filteredOptions.length) {
-          const target = filteredOptions[highlightedIndex];
-          if (!target.disabled) {
+        if (filteredOptions.length > 0) {
+          const idx = highlightedIndex >= 0 && highlightedIndex < filteredOptions.length ? highlightedIndex : 0;
+          const target = filteredOptions[idx];
+          if (target && !target.disabled) {
             onChange && onChange(target.value, target);
             handleClose();
+            if (onSelectComplete) onSelectComplete("enter", target);
           }
         }
         break;
+      }
       case "Escape":
         e.preventDefault();
         handleClose();
         break;
-      case "Tab":
+      case "Tab": {
+        if (selectOnTab && !e.shiftKey) {
+          e.preventDefault();
+          if (filteredOptions.length > 0) {
+            const idx = highlightedIndex >= 0 && highlightedIndex < filteredOptions.length ? highlightedIndex : 0;
+            const target = filteredOptions[idx];
+            if (target && !target.disabled) {
+              onChange && onChange(target.value, target);
+              handleClose();
+              if (onSelectComplete) onSelectComplete("tab", target);
+              else if (onTabNext) onTabNext();
+              return;
+            }
+          }
+          handleClose();
+          if (onTabNext) onTabNext();
+          return;
+        }
         handleClose();
         break;
+      }
       default:
         break;
     }
@@ -244,6 +292,7 @@ export default function CustomSelect({
     if (opt.disabled) return;
     onChange && onChange(opt.value, opt);
     handleClose();
+    if (onSelectComplete) onSelectComplete("click", opt);
   };
 
   const handleClear = (e) => {
@@ -445,6 +494,7 @@ export default function CustomSelect({
 
       {/* Trigger Box */}
       <div
+        ref={triggerRef}
         tabIndex={disabled ? -1 : 0}
         onClick={handleToggle}
         className={`custom-select-trigger ${isOpen ? "open" : ""} ${hasValue ? "has-value" : ""} ${disabled ? "disabled" : ""}`}

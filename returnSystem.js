@@ -222,6 +222,10 @@ export function ensureLocalReturnData(data) {
     data.returnBatchItems = [];
     changed = true;
   }
+  if (!Array.isArray(data.returnNotifications)) {
+    data.returnNotifications = [];
+    changed = true;
+  }
   return changed;
 }
 
@@ -278,7 +282,8 @@ export async function setupReturnSystemPg(pool) {
         "takenInAt" TEXT,
         "takenInById" TEXT,
         "takenInByName" TEXT,
-        "storeRemarks" TEXT
+        "storeRemarks" TEXT,
+        "storeEditLog" TEXT
       );
       ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "serialNo" SERIAL;
       ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "backendRefNo" TEXT;
@@ -289,6 +294,28 @@ export async function setupReturnSystemPg(pool) {
       ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedAt" TEXT;
       ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedById" TEXT;
       ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedByName" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "storeEditLog" TEXT;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_notifications (
+        "id" TEXT PRIMARY KEY,
+        "batchId" TEXT,
+        "replacementNo" TEXT,
+        "partyName" TEXT,
+        "type" TEXT NOT NULL,
+        "title" TEXT NOT NULL,
+        "description" TEXT NOT NULL,
+        "actorId" TEXT,
+        "actorName" TEXT,
+        "targetDepartment" TEXT DEFAULT 'return_dept',
+        "changesJson" TEXT,
+        "isRead" BOOLEAN DEFAULT FALSE,
+        "createdAt" TEXT,
+        "createdDate" TEXT,
+        "createdTime" TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_return_notifications_created ON return_notifications("createdAt" DESC);
     `);
 
     await pool.query(`
@@ -654,7 +681,9 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
   }
 
   function formatBatchWithItems(batch, itemsList) {
-    const { serialNo: _hiddenSerialNo, backendRefNo: _hiddenBackendRefNo, ...safeBatch } = batch || {};
+    const safeBatch = { ...(batch || {}) };
+    delete safeBatch.serialNo;
+    delete safeBatch.backendRefNo;
     const items = (itemsList || []).map(it => ({
       ...it,
       qty: Number(it.qty) || 0
@@ -1079,10 +1108,66 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   });
 
-  // 7. PUT /api/returns/batches/:id - Update Draft or Final Submit (Return Dept only)
+  // 7. PUT /api/returns/batches/:id - Update Draft, Append Items after Final Submit, or Full Admin Edit
+  function validateBatchUpdatePermissions({ isAdmin, existing, existingItems, incoming }) {
+    if (existing.status === "draft") {
+      return { ok: true };
+    }
+    if (existing.status === "taken_in" && !isAdmin) {
+      return {
+        ok: false,
+        error: "This entry has already been Taken In by Rejection Store. Only Admin can edit it."
+      };
+    }
+    if (existing.status === "submitted" && !isAdmin) {
+      const headerChanged =
+        String(existing.partyName || "").trim() !== incoming.partyName ||
+        String(existing.replacementNo || "").trim() !== incoming.replacementNo ||
+        Number(existing.parcelQty) !== Number(incoming.parcelQty) ||
+        String(existing.receiveDate || "").trim() !== incoming.receiveDate ||
+        String(existing.openDate || "").trim() !== incoming.openDate ||
+        String(existing.openTime || "").trim() !== incoming.openTime;
+
+      if (headerChanged) {
+        return {
+          ok: false,
+          error: "After Final Submit, header details (Party Name, Replacement No, Parcel Qty, Dates) can only be edited by Admin."
+        };
+      }
+
+      const incomingById = new Map((incoming.items || []).map(it => [String(it.id), it]));
+      for (const oldIt of existingItems || []) {
+        const match = incomingById.get(String(oldIt.id));
+        if (!match) {
+          return {
+            ok: false,
+            error: "After Final Submit, existing items cannot be deleted. You can only add new items."
+          };
+        }
+        const sameItem =
+          String(match.itemName || "").trim() === String(oldIt.itemName || "").trim() &&
+          String(match.category || "").trim() === String(oldIt.category || "").trim() &&
+          Number(match.qty) === Number(oldIt.qty) &&
+          String(match.condition || "").trim() === String(oldIt.condition || "").trim() &&
+          String(match.remarks || "").trim() === String(oldIt.remarks || "").trim();
+        if (!sameItem) {
+          return {
+            ok: false,
+            error: "After Final Submit, existing items and quantities cannot be changed. You can only add new items."
+          };
+        }
+      }
+      if ((incoming.items || []).length === 0) {
+        return { ok: false, error: "Entry must contain at least one item." };
+      }
+    }
+    return { ok: true };
+  }
+
   router.put("/batches/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
     try {
       const { id } = req.params;
+      const isAdmin = Boolean(req.returnUser?.isSuperAdmin);
       const isFinalSubmit = req.body?.action === "submit";
       const validation = await validateAndNormalizeBatchPayload(req.body || {}, isFinalSubmit);
       if (validation.error) {
@@ -1094,6 +1179,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
 
       let updatedBatch = null;
       let itemRows = [];
+      let broadcastAction = "DRAFT_UPDATED";
 
       if (isPg()) {
         const client = await getPool().connect();
@@ -1105,9 +1191,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             await client.query("ROLLBACK");
             return res.status(404).json({ success: false, error: "Return entry not found." });
           }
-          if (existing.status !== "draft") {
+
+          const existingItemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
+          const permCheck = validateBatchUpdatePermissions({
+            isAdmin,
+            existing,
+            existingItems: existingItemsRes.rows,
+            incoming: validation.value
+          });
+          if (!permCheck.ok) {
             await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+            return res.status(400).json({ success: false, error: permCheck.error });
           }
 
           const dupCheck = await client.query(
@@ -1122,25 +1216,32 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             });
           }
 
-          const existingItemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
           const oldItemsMap = new Map(existingItemsRes.rows.map(it => [it.id, it]));
-
           itemRows = items.map(it => {
             const prev = oldItemsMap.get(it.id);
+            const isUnchangedOld =
+              prev &&
+              String(prev.itemName || "").trim() === it.itemName &&
+              String(prev.category || "").trim() === it.category &&
+              Number(prev.qty) === Number(it.qty) &&
+              String(prev.condition || "").trim() === it.condition &&
+              String(prev.remarks || "").trim() === it.remarks;
             return {
               ...it,
               batchId: id,
               addedById: prev?.addedById || req.returnUser.id,
               addedByName: prev?.addedByName || req.returnUser.name,
               addedAt: prev?.addedAt || now,
-              updatedAt: now
+              updatedAt: isUnchangedOld ? (prev.updatedAt || prev.addedAt || now) : now
             };
           });
 
-          const nextStatus = isFinalSubmit ? "submitted" : "draft";
-          const submittedAt = isFinalSubmit ? now : existing.submittedAt || "";
-          const submittedById = isFinalSubmit ? req.returnUser.id : existing.submittedById || "";
-          const submittedByName = isFinalSubmit ? req.returnUser.name : existing.submittedByName || "";
+          const nextStatus = existing.status === "draft" ? (isFinalSubmit ? "submitted" : "draft") : existing.status;
+          const becomingSubmitted = existing.status === "draft" && isFinalSubmit;
+          const submittedAt = becomingSubmitted ? now : existing.submittedAt || "";
+          const submittedById = becomingSubmitted ? req.returnUser.id : existing.submittedById || "";
+          const submittedByName = becomingSubmitted ? req.returnUser.name : existing.submittedByName || "";
+          broadcastAction = becomingSubmitted ? "FINAL_SUBMIT" : existing.status === "draft" ? "DRAFT_UPDATED" : "BATCH_UPDATED";
 
           const updRes = await client.query(
             `UPDATE return_batches SET
@@ -1192,9 +1293,18 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         if (idx === -1) {
           return res.status(404).json({ success: false, error: "Return entry not found." });
         }
-        if (data.returnBatches[idx].status !== "draft") {
-          return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+        const existing = data.returnBatches[idx];
+        const existingItems = data.returnBatchItems.filter(it => it.batchId === id);
+        const permCheck = validateBatchUpdatePermissions({
+          isAdmin,
+          existing,
+          existingItems,
+          incoming: validation.value
+        });
+        if (!permCheck.ok) {
+          return res.status(400).json({ success: false, error: permCheck.error });
         }
+
         const dupLocal = (data.returnBatches || []).some(
           b => b.id !== id && String(b.replacementNo || "").trim().toLowerCase() === replacementNo.toLowerCase()
         );
@@ -1204,38 +1314,46 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
           });
         }
-        const oldItemsMap = new Map(
-          data.returnBatchItems.filter(it => it.batchId === id).map(it => [it.id, it])
-        );
+        const oldItemsMap = new Map(existingItems.map(it => [it.id, it]));
         itemRows = items.map(it => {
           const prev = oldItemsMap.get(it.id);
+          const isUnchangedOld =
+            prev &&
+            String(prev.itemName || "").trim() === it.itemName &&
+            String(prev.category || "").trim() === it.category &&
+            Number(prev.qty) === Number(it.qty) &&
+            String(prev.condition || "").trim() === it.condition &&
+            String(prev.remarks || "").trim() === it.remarks;
           return {
             ...it,
             batchId: id,
             addedById: prev?.addedById || req.returnUser.id,
             addedByName: prev?.addedByName || req.returnUser.name,
             addedAt: prev?.addedAt || now,
-            updatedAt: now
+            updatedAt: isUnchangedOld ? (prev.updatedAt || prev.addedAt || now) : now
           };
         });
+        const nextStatus = existing.status === "draft" ? (isFinalSubmit ? "submitted" : "draft") : existing.status;
+        const becomingSubmitted = existing.status === "draft" && isFinalSubmit;
+        broadcastAction = becomingSubmitted ? "FINAL_SUBMIT" : existing.status === "draft" ? "DRAFT_UPDATED" : "BATCH_UPDATED";
         updatedBatch = {
-          ...data.returnBatches[idx],
+          ...existing,
           partyName,
           replacementNo,
           parcelQty,
           receiveDate,
           openDate,
           openTime,
-          status: isFinalSubmit ? "submitted" : "draft",
+          status: nextStatus,
           updatedAt: now,
           editDate: ist.date,
           editTime: ist.time,
           editedAt: now,
           editedById: req.returnUser.id,
           editedByName: req.returnUser.name,
-          submittedAt: isFinalSubmit ? now : (data.returnBatches[idx].submittedAt || ""),
-          submittedById: isFinalSubmit ? req.returnUser.id : (data.returnBatches[idx].submittedById || ""),
-          submittedByName: isFinalSubmit ? req.returnUser.name : (data.returnBatches[idx].submittedByName || "")
+          submittedAt: becomingSubmitted ? now : (existing.submittedAt || ""),
+          submittedById: becomingSubmitted ? req.returnUser.id : (existing.submittedById || ""),
+          submittedByName: becomingSubmitted ? req.returnUser.name : (existing.submittedByName || "")
         };
         data.returnBatches[idx] = updatedBatch;
         data.returnBatchItems = data.returnBatchItems.filter(it => it.batchId !== id);
@@ -1243,7 +1361,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         writeLocalJson(data);
       }
 
-      broadcastReturnEvent({ action: isFinalSubmit ? "FINAL_SUBMIT" : "DRAFT_UPDATED", batchId: id });
+      broadcastReturnEvent({ action: broadcastAction, batchId: id });
       res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
     } catch (err) {
       console.error("PUT /api/returns/batches/:id error:", err.message);
@@ -1367,12 +1485,188 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   });
 
-  // 10. POST /api/returns/batches/:id/take-in - Rejection Store accepts / takes in Final Submitted batch
+  // 10. POST /api/returns/batches/:id/take-in & PUT /api/returns/batches/:id/store-edit
+  async function normalizeStoreItemEdits(existingItems, incomingItems) {
+    if (!Array.isArray(incomingItems) || incomingItems.length === 0) {
+      return { updatedItems: existingItems, diffs: [] };
+    }
+    const { items: dbItems } = await fetchExistingDbMasters();
+    const dbItemMap = new Map(dbItems.map(it => [it.name.toLowerCase(), it]));
+    const incomingMap = new Map(incomingItems.map(it => [String(it.id || ""), it]));
+    const diffs = [];
+    const updatedItems = [];
+
+    for (const oldIt of existingItems) {
+      const patch = incomingMap.get(String(oldIt.id));
+      if (!patch) {
+        updatedItems.push(oldIt);
+        continue;
+      }
+      const rawName = String(patch.itemName !== undefined ? patch.itemName : oldIt.itemName).trim();
+      if (!rawName) {
+        return { error: "Item Name cannot be empty." };
+      }
+      const dbMatch = dbItemMap.get(rawName.toLowerCase());
+      const nextName = dbMatch ? dbMatch.name : rawName;
+      const nextCategory = dbMatch
+        ? (dbMatch.category || oldIt.category || "General")
+        : String(patch.category || oldIt.category || "General").trim();
+
+      const nextQty = Number(patch.qty !== undefined ? patch.qty : oldIt.qty);
+      if (!Number.isFinite(nextQty) || nextQty <= 0) {
+        return { error: `Item "${nextName}": Qty must be greater than 0.` };
+      }
+
+      const nameChanged = String(oldIt.itemName || "").trim() !== nextName;
+      const qtyChanged = Number(oldIt.qty) !== nextQty;
+      if (nameChanged) {
+        diffs.push({
+          kind: "name",
+          itemId: oldIt.id,
+          oldName: oldIt.itemName,
+          newName: nextName,
+          text: `Item renamed: "${oldIt.itemName}" → "${nextName}"`
+        });
+      }
+      if (qtyChanged) {
+        diffs.push({
+          kind: "qty",
+          itemId: oldIt.id,
+          itemName: nextName,
+          oldQty: Number(oldIt.qty),
+          newQty: nextQty,
+          text: `Qty changed (${nextName}): ${Number(oldIt.qty)} → ${nextQty}`
+        });
+      }
+
+      updatedItems.push({
+        ...oldIt,
+        itemName: nextName,
+        category: nextCategory,
+        qty: nextQty,
+        changed: nameChanged || qtyChanged
+      });
+    }
+    return { updatedItems, diffs };
+  }
+
+  async function saveStoreNotificationsPg(client, notifications) {
+    for (const n of notifications) {
+      await client.query(
+        `INSERT INTO return_notifications (
+          "id", "batchId", "replacementNo", "partyName", "type", "title", "description",
+          "actorId", "actorName", "targetDepartment", "changesJson", "isRead",
+          "createdAt", "createdDate", "createdTime"
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [
+          n.id, n.batchId, n.replacementNo, n.partyName, n.type, n.title, n.description,
+          n.actorId, n.actorName, n.targetDepartment, n.changesJson, false,
+          n.createdAt, n.createdDate, n.createdTime
+        ]
+      );
+    }
+  }
+
+  function buildStoreNotifications({ batch, diffs, isTakeIn, storeRemarks, actor, ist }) {
+    const notifications = [];
+    const actorLabel = actor?.name || "Rejection Store";
+    const repLabel = batch.replacementNo ? `#${batch.replacementNo}` : "";
+    const partyLabel = batch.partyName || "";
+
+    const qtyDiffs = diffs.filter(d => d.kind === "qty");
+    const nameDiffs = diffs.filter(d => d.kind === "name");
+
+    if (nameDiffs.length > 0) {
+      notifications.push({
+        id: `ret-notif-${Date.now()}-name-${crypto.randomBytes(2).toString("hex")}`,
+        batchId: batch.id,
+        replacementNo: batch.replacementNo,
+        partyName: partyLabel,
+        type: "item_changed",
+        title: `Store Changed Item Name (${repLabel})`,
+        description: `${actorLabel} updated item name for ${partyLabel}: ${nameDiffs.map(d => d.text).join("; ")}`,
+        actorId: actor?.id || "",
+        actorName: actorLabel,
+        targetDepartment: "return_dept",
+        changesJson: JSON.stringify(nameDiffs),
+        isRead: false,
+        createdAt: ist.iso,
+        createdDate: ist.date,
+        createdTime: ist.time
+      });
+    }
+
+    if (qtyDiffs.length > 0) {
+      notifications.push({
+        id: `ret-notif-${Date.now()}-qty-${crypto.randomBytes(2).toString("hex")}`,
+        batchId: batch.id,
+        replacementNo: batch.replacementNo,
+        partyName: partyLabel,
+        type: "qty_changed",
+        title: `Store Changed Qty (${repLabel})`,
+        description: `${actorLabel} updated qty for ${partyLabel}: ${qtyDiffs.map(d => d.text).join("; ")}`,
+        actorId: actor?.id || "",
+        actorName: actorLabel,
+        targetDepartment: "return_dept",
+        changesJson: JSON.stringify(qtyDiffs),
+        isRead: false,
+        createdAt: ist.iso,
+        createdDate: ist.date,
+        createdTime: ist.time
+      });
+    }
+
+    if (isTakeIn) {
+      const editSummary = diffs.length > 0 ? ` (${diffs.map(d => d.text).join("; ")})` : "";
+      const remNote = storeRemarks ? ` • Remarks: ${storeRemarks}` : "";
+      notifications.push({
+        id: `ret-notif-${Date.now()}-takein-${crypto.randomBytes(2).toString("hex")}`,
+        batchId: batch.id,
+        replacementNo: batch.replacementNo,
+        partyName: partyLabel,
+        type: "taken_in",
+        title: `Taken In by Rejection Store (${repLabel})`,
+        description: `${actorLabel} took in ${partyLabel} (${repLabel})${editSummary}${remNote}`,
+        actorId: actor?.id || "",
+        actorName: actorLabel,
+        targetDepartment: "return_dept",
+        changesJson: JSON.stringify(diffs),
+        isRead: false,
+        createdAt: ist.iso,
+        createdDate: ist.date,
+        createdTime: ist.time
+      });
+    }
+
+    return notifications;
+  }
+
+  function mergeStoreEditLog(existingLogRaw, diffs, actorName, ist) {
+    let prevLogs = [];
+    try {
+      const parsed = JSON.parse(existingLogRaw || "[]");
+      if (Array.isArray(parsed)) prevLogs = parsed;
+    } catch {
+      prevLogs = [];
+    }
+    if (!diffs || diffs.length === 0) return JSON.stringify(prevLogs);
+    const nextEntry = {
+      at: ist.iso,
+      date: ist.date,
+      time: ist.time,
+      by: actorName || "Rejection Store",
+      changes: diffs.map(d => d.text)
+    };
+    return JSON.stringify([nextEntry, ...prevLogs].slice(0, 25));
+  }
+
   router.post("/batches/:id/take-in", requireReturnAuth, requireDepartment("rejection_dept"), async (req, res) => {
     try {
       const { id } = req.params;
       const storeRemarks = String(req.body?.storeRemarks || "").trim();
-      const now = new Date().toISOString();
+      const incomingItems = req.body?.items;
+      const ist = getIstDateTimeParts();
+      const now = ist.iso;
       let updatedBatch = null;
       let itemRows = [];
 
@@ -1395,16 +1689,45 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
                 : "Draft entries cannot be taken in until Return Department does Final Submit."
             });
           }
+
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
+          const normResult = await normalizeStoreItemEdits(itemsRes.rows, incomingItems);
+          if (normResult.error) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: normResult.error });
+          }
+
+          for (const it of normResult.updatedItems) {
+            if (it.changed) {
+              await client.query(
+                `UPDATE return_batch_items SET "itemName" = $1, "category" = $2, "qty" = $3, "updatedAt" = $4 WHERE "id" = $5`,
+                [it.itemName, it.category, it.qty, now, it.id]
+              );
+            }
+          }
+
+          const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
           const updRes = await client.query(
             `UPDATE return_batches SET
               "status" = 'taken_in', "updatedAt" = $1,
-              "takenInAt" = $1, "takenInById" = $2, "takenInByName" = $3, "storeRemarks" = $4
-             WHERE "id" = $5 RETURNING *`,
-            [now, req.returnUser.id, req.returnUser.name, storeRemarks, id]
+              "editDate" = $2, "editTime" = $3, "editedAt" = $4, "editedById" = $5, "editedByName" = $6,
+              "takenInAt" = $1, "takenInById" = $5, "takenInByName" = $6,
+              "storeRemarks" = $7, "storeEditLog" = $8
+             WHERE "id" = $9 RETURNING *`,
+            [now, ist.date, ist.time, now, req.returnUser.id, req.returnUser.name, storeRemarks, nextEditLog, id]
           );
           updatedBatch = updRes.rows[0];
-          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
-          itemRows = itemsRes.rows;
+          itemRows = normResult.updatedItems.map(({ changed: _c, ...rest }) => ({ ...rest, updatedAt: _c ? now : rest.updatedAt }));
+
+          const notifs = buildStoreNotifications({
+            batch: updatedBatch,
+            diffs: normResult.diffs,
+            isTakeIn: true,
+            storeRemarks,
+            actor: req.returnUser,
+            ist
+          });
+          await saveStoreNotificationsPg(client, notifs);
           await client.query("COMMIT");
         } catch (txErr) {
           await client.query("ROLLBACK").catch(() => {});
@@ -1417,25 +1740,56 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         ensureLocalReturnData(data);
         const idx = data.returnBatches.findIndex(b => b.id === id);
         if (idx === -1) return res.status(404).json({ success: false, error: "Return batch not found." });
-        if (data.returnBatches[idx].status !== "submitted") {
+        const existing = data.returnBatches[idx];
+        if (existing.status !== "submitted") {
           return res.status(400).json({
             success: false,
-            error: data.returnBatches[idx].status === "taken_in"
+            error: existing.status === "taken_in"
               ? "This batch has already been taken into Rejection Store."
               : "Draft entries cannot be taken in until Return Department does Final Submit."
           });
         }
+        const existingItems = data.returnBatchItems.filter(it => it.batchId === id);
+        const normResult = await normalizeStoreItemEdits(existingItems, incomingItems);
+        if (normResult.error) {
+          return res.status(400).json({ success: false, error: normResult.error });
+        }
+
+        const updatedMap = new Map(normResult.updatedItems.map(it => [it.id, it]));
+        data.returnBatchItems = data.returnBatchItems.map(it => {
+          const u = updatedMap.get(it.id);
+          if (!u || !u.changed) return it;
+          return { ...it, itemName: u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+        });
+
+        const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
         updatedBatch = {
-          ...data.returnBatches[idx],
+          ...existing,
           status: "taken_in",
           updatedAt: now,
+          editDate: ist.date,
+          editTime: ist.time,
+          editedAt: now,
+          editedById: req.returnUser.id,
+          editedByName: req.returnUser.name,
           takenInAt: now,
           takenInById: req.returnUser.id,
           takenInByName: req.returnUser.name,
-          storeRemarks
+          storeRemarks,
+          storeEditLog: nextEditLog
         };
         data.returnBatches[idx] = updatedBatch;
         itemRows = data.returnBatchItems.filter(it => it.batchId === id);
+
+        const notifs = buildStoreNotifications({
+          batch: updatedBatch,
+          diffs: normResult.diffs,
+          isTakeIn: true,
+          storeRemarks,
+          actor: req.returnUser,
+          ist
+        });
+        data.returnNotifications = [...notifs, ...(data.returnNotifications || [])].slice(0, 200);
         writeLocalJson(data);
       }
 
@@ -1444,6 +1798,186 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     } catch (err) {
       console.error("POST /api/returns/batches/:id/take-in error:", err.message);
       res.status(500).json({ success: false, error: "Failed to take in batch." });
+    }
+  });
+
+  // 10b. PUT /api/returns/batches/:id/store-edit - Rejection Dept edits Item Name / Qty (and notifies Return Dept)
+  router.put("/batches/:id/store-edit", requireReturnAuth, requireDepartment("rejection_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const incomingItems = req.body?.items;
+      const hasStoreRemarks = req.body?.storeRemarks !== undefined;
+      const incomingRemarks = String(req.body?.storeRemarks || "").trim();
+      const ist = getIstDateTimeParts();
+      const now = ist.iso;
+      let updatedBatch = null;
+      let itemRows = [];
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const existingRes = await client.query(`SELECT * FROM return_batches WHERE "id" = $1 FOR UPDATE`, [id]);
+          const existing = existingRes.rows[0];
+          if (!existing) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Return batch not found." });
+          }
+          if (existing.status === "draft") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Draft entries cannot be edited by Rejection Store." });
+          }
+
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
+          const normResult = await normalizeStoreItemEdits(itemsRes.rows, incomingItems);
+          if (normResult.error) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: normResult.error });
+          }
+
+          for (const it of normResult.updatedItems) {
+            if (it.changed) {
+              await client.query(
+                `UPDATE return_batch_items SET "itemName" = $1, "category" = $2, "qty" = $3, "updatedAt" = $4 WHERE "id" = $5`,
+                [it.itemName, it.category, it.qty, now, it.id]
+              );
+            }
+          }
+
+          const nextRemarks = hasStoreRemarks ? incomingRemarks : (existing.storeRemarks || "");
+          const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
+          const updRes = await client.query(
+            `UPDATE return_batches SET
+              "updatedAt" = $1, "editDate" = $2, "editTime" = $3, "editedAt" = $4,
+              "editedById" = $5, "editedByName" = $6, "storeRemarks" = $7, "storeEditLog" = $8
+             WHERE "id" = $9 RETURNING *`,
+            [now, ist.date, ist.time, now, req.returnUser.id, req.returnUser.name, nextRemarks, nextEditLog, id]
+          );
+          updatedBatch = updRes.rows[0];
+          itemRows = normResult.updatedItems.map(({ changed: _c, ...rest }) => ({ ...rest, updatedAt: _c ? now : rest.updatedAt }));
+
+          const notifs = buildStoreNotifications({
+            batch: updatedBatch,
+            diffs: normResult.diffs,
+            isTakeIn: false,
+            storeRemarks: nextRemarks,
+            actor: req.returnUser,
+            ist
+          });
+          if (notifs.length > 0) {
+            await saveStoreNotificationsPg(client, notifs);
+          }
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = data.returnBatches.findIndex(b => b.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Return batch not found." });
+        const existing = data.returnBatches[idx];
+        if (existing.status === "draft") {
+          return res.status(400).json({ success: false, error: "Draft entries cannot be edited by Rejection Store." });
+        }
+
+        const existingItems = data.returnBatchItems.filter(it => it.batchId === id);
+        const normResult = await normalizeStoreItemEdits(existingItems, incomingItems);
+        if (normResult.error) {
+          return res.status(400).json({ success: false, error: normResult.error });
+        }
+
+        const updatedMap = new Map(normResult.updatedItems.map(it => [it.id, it]));
+        data.returnBatchItems = data.returnBatchItems.map(it => {
+          const u = updatedMap.get(it.id);
+          if (!u || !u.changed) return it;
+          return { ...it, itemName: u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+        });
+
+        const nextRemarks = hasStoreRemarks ? incomingRemarks : (existing.storeRemarks || "");
+        const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
+        updatedBatch = {
+          ...existing,
+          updatedAt: now,
+          editDate: ist.date,
+          editTime: ist.time,
+          editedAt: now,
+          editedById: req.returnUser.id,
+          editedByName: req.returnUser.name,
+          storeRemarks: nextRemarks,
+          storeEditLog: nextEditLog
+        };
+        data.returnBatches[idx] = updatedBatch;
+        itemRows = data.returnBatchItems.filter(it => it.batchId === id);
+
+        const notifs = buildStoreNotifications({
+          batch: updatedBatch,
+          diffs: normResult.diffs,
+          isTakeIn: false,
+          storeRemarks: nextRemarks,
+          actor: req.returnUser,
+          ist
+        });
+        if (notifs.length > 0) {
+          data.returnNotifications = [...notifs, ...(data.returnNotifications || [])].slice(0, 200);
+        }
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "STORE_EDITED", batchId: id });
+      res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
+    } catch (err) {
+      console.error("PUT /api/returns/batches/:id/store-edit error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to save Rejection Store edits." });
+    }
+  });
+
+  // 10c. GET /api/returns/notifications & POST /api/returns/notifications/read
+  router.get("/notifications", requireReturnAuth, async (req, res) => {
+    try {
+      if (isPg()) {
+        const resRows = await getPool().query(
+          `SELECT * FROM return_notifications ORDER BY "createdAt" DESC LIMIT 100`
+        );
+        return res.json({ success: true, notifications: resRows.rows });
+      }
+      const data = readLocalJson();
+      if (ensureLocalReturnData(data)) writeLocalJson(data);
+      const list = [...(data.returnNotifications || [])]
+        .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+        .slice(0, 100);
+      res.json({ success: true, notifications: list });
+    } catch (err) {
+      console.error("GET /api/returns/notifications error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to load notifications." });
+    }
+  });
+
+  router.post("/notifications/read", requireReturnAuth, async (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : null;
+      if (isPg()) {
+        if (ids && ids.length > 0) {
+          await getPool().query(`UPDATE return_notifications SET "isRead" = TRUE WHERE "id" = ANY($1::text[])`, [ids]);
+        } else {
+          await getPool().query(`UPDATE return_notifications SET "isRead" = TRUE WHERE "isRead" = FALSE`);
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idSet = ids && ids.length > 0 ? new Set(ids) : null;
+        data.returnNotifications = (data.returnNotifications || []).map(n =>
+          !idSet || idSet.has(n.id) ? { ...n, isRead: true } : n
+        );
+        writeLocalJson(data);
+      }
+      res.json({ success: true });
+    } catch (err) {
+      console.error("POST /api/returns/notifications/read error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to mark notifications read." });
     }
   });
 

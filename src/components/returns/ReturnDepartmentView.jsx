@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
-  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown
+  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown, Bell, Lock, ShieldCheck
 } from "lucide-react";
 import CustomSelect from "../CustomSelect";
 import { downloadReturnBatchPdf, getDraftPendencyInfo } from "./returnPdfExport";
@@ -41,6 +41,8 @@ function createEmptyItemDraft() {
 export default function ReturnDepartmentView({
   masters,
   batches,
+  notifications = [],
+  isSuperAdmin = false,
   loading,
   pageMode = "home", // "home" (reports) | "create" (separate create/edit page)
   initialStatusTab = "all",
@@ -49,7 +51,8 @@ export default function ReturnDepartmentView({
   onRefresh,
   onSaveBatch,
   onFinalSubmitBatch,
-  onDeleteBatch
+  onDeleteBatch,
+  onMarkNotificationsRead
 }) {
   const initialBatch = useMemo(() => {
     if (pageMode !== "create" || !initialEditBatchId) return null;
@@ -57,6 +60,10 @@ export default function ReturnDepartmentView({
   }, [pageMode, initialEditBatchId, batches]);
 
   const [editingBatchId, setEditingBatchId] = useState(() => initialBatch?.id || null);
+  const [editingBatchStatus, setEditingBatchStatus] = useState(() => initialBatch?.status || null);
+  const isPostSubmitAppendMode = Boolean(editingBatchId && editingBatchStatus === "submitted" && !isSuperAdmin);
+  const isAdminEditingFinalized = Boolean(editingBatchId && editingBatchStatus && editingBatchStatus !== "draft" && isSuperAdmin);
+
   const [header, setHeader] = useState(() =>
     initialBatch
       ? {
@@ -77,7 +84,8 @@ export default function ReturnDepartmentView({
           category: it.category || "",
           qty: Number(it.qty) || 0,
           condition: it.condition || "Fresh",
-          remarks: it.remarks || ""
+          remarks: it.remarks || "",
+          locked: Boolean(initialBatch.status === "submitted" && !isSuperAdmin)
         }))
       : []
   );
@@ -87,21 +95,22 @@ export default function ReturnDepartmentView({
   const [bulkRemarksInput, setBulkRemarksInput] = useState("");
   const lastSelectedIdxRef = useRef(null);
   const selectAllCheckboxRef = useRef(null);
+  const itemSelectTriggerRef = useRef(null);
+  const qtyInputRef = useRef(null);
+  const conditionGroupRef = useRef(null);
+  const remarksInputRef = useRef(null);
+  const [conditionFocused, setConditionFocused] = useState(false);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
-  const selectedIdSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
-  const allRowsSelected = draftItems.length > 0 && draftItems.every(r => selectedIdSet.has(r.id));
-  const someRowsSelected = draftItems.some(r => selectedIdSet.has(r.id));
-
-  useEffect(() => {
-    const validIds = new Set(draftItems.map(r => r.id));
-    setSelectedRowIds(prev => {
-      const next = prev.filter(id => validIds.has(id));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [draftItems]);
+  const editableDraftItems = useMemo(() => draftItems.filter(r => !r.locked), [draftItems]);
+  const selectedIdSet = useMemo(() => {
+    const validIds = new Set(editableDraftItems.map(r => r.id));
+    return new Set(selectedRowIds.filter(id => validIds.has(id)));
+  }, [selectedRowIds, editableDraftItems]);
+  const allRowsSelected = editableDraftItems.length > 0 && editableDraftItems.every(r => selectedIdSet.has(r.id));
+  const someRowsSelected = editableDraftItems.some(r => selectedIdSet.has(r.id));
 
   useEffect(() => {
     if (selectAllCheckboxRef.current) {
@@ -110,10 +119,15 @@ export default function ReturnDepartmentView({
   }, [someRowsSelected, allRowsSelected]);
 
   const [statusTab, setStatusTab] = useState(initialStatusTab); // all | draft | finalized | submitted | taken_in | overdue
-  useEffect(() => {
-    setStatusTab(initialStatusTab);
-  }, [initialStatusTab]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [dateFieldFilter, setDateFieldFilter] = useState("receiveDate"); // "receiveDate" | "openDate"
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [filterReplacementNo, setFilterReplacementNo] = useState("");
+  const [filterParty, setFilterParty] = useState("");
+  const [filterItem, setFilterItem] = useState("");
+  const [filterCategory, setFilterCategory] = useState("");
+  const [showNotifPanel, setShowNotifPanel] = useState(true);
   const [expandedBatchIds, setExpandedBatchIds] = useState({});
   const [confirmSubmitModal, setConfirmSubmitModal] = useState(null); // { mode: 'editor' | 'existing', batch?: object }
 
@@ -192,19 +206,85 @@ export default function ReturnDepartmentView({
     };
   }, [draftItems]);
 
+  const filterPartyOptions = useMemo(() => {
+    const names = new Set((masters?.parties || []).map(p => p.name).filter(Boolean));
+    for (const b of batches || []) {
+      if (b.partyName) names.add(b.partyName);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v }));
+  }, [masters?.parties, batches]);
+
+  const filterItemOptions = useMemo(() => {
+    const names = new Set((masters?.items || []).map(i => i.name).filter(Boolean));
+    for (const b of batches || []) {
+      for (const it of b.items || []) {
+        if (it.itemName) names.add(it.itemName);
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v }));
+  }, [masters?.items, batches]);
+
+  const filterCategoryOptions = useMemo(() => {
+    const cats = new Set(categoryOptions.map(c => c.value));
+    for (const b of batches || []) {
+      for (const it of b.items || []) {
+        if (it.category) cats.add(it.category);
+      }
+    }
+    return Array.from(cats).sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v }));
+  }, [categoryOptions, batches]);
+
+  const hasActiveFilters = Boolean(
+    fromDate || toDate || filterReplacementNo.trim() || filterParty || filterItem || filterCategory || searchQuery.trim()
+  );
+
+  const handleClearFilters = () => {
+    setFromDate("");
+    setToDate("");
+    setFilterReplacementNo("");
+    setFilterParty("");
+    setFilterItem("");
+    setFilterCategory("");
+    setSearchQuery("");
+  };
+
+  const unreadNotifications = useMemo(
+    () => (notifications || []).filter(n => !n.isRead),
+    [notifications]
+  );
+
   const filteredBatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const repQ = filterReplacementNo.trim().toLowerCase();
+    const partyQ = filterParty.trim().toLowerCase();
+    const itemQ = filterItem.trim().toLowerCase();
+    const catQ = filterCategory.trim().toLowerCase();
+
     return batchesWithPendency.filter(b => {
       if (statusTab === "draft" && b.status !== "draft") return false;
       if (statusTab === "finalized" && b.status !== "submitted" && b.status !== "taken_in") return false;
       if (statusTab === "submitted" && b.status !== "submitted") return false;
       if (statusTab === "taken_in" && b.status !== "taken_in") return false;
       if (statusTab === "overdue" && !(b.status === "draft" && b.pendency?.isOverdue)) return false;
+
+      if (fromDate || toDate) {
+        const targetDate = String(dateFieldFilter === "openDate" ? (b.openDate || "") : (b.receiveDate || "")).trim();
+        if (!targetDate) return false;
+        if (fromDate && targetDate < fromDate) return false;
+        if (toDate && targetDate > toDate) return false;
+      }
+
+      if (repQ && !String(b.replacementNo || "").toLowerCase().includes(repQ)) return false;
+      if (partyQ && String(b.partyName || "").trim().toLowerCase() !== partyQ) return false;
+      if (itemQ && !(b.items || []).some(it => String(it.itemName || "").trim().toLowerCase() === itemQ)) return false;
+      if (catQ && !(b.items || []).some(it => String(it.category || "").trim().toLowerCase() === catQ)) return false;
+
       if (!q) return true;
       const headerMatch =
         String(b.partyName || "").toLowerCase().includes(q) ||
         String(b.replacementNo || "").toLowerCase().includes(q) ||
-        String(b.receiveDate || "").toLowerCase().includes(q);
+        String(b.receiveDate || "").toLowerCase().includes(q) ||
+        String(b.openDate || "").toLowerCase().includes(q);
       if (headerMatch) return true;
       return (b.items || []).some(
         it =>
@@ -213,10 +293,22 @@ export default function ReturnDepartmentView({
           String(it.remarks || "").toLowerCase().includes(q)
       );
     });
-  }, [batchesWithPendency, statusTab, searchQuery]);
+  }, [
+    batchesWithPendency,
+    statusTab,
+    searchQuery,
+    dateFieldFilter,
+    fromDate,
+    toDate,
+    filterReplacementNo,
+    filterParty,
+    filterItem,
+    filterCategory
+  ]);
 
   const resetForm = () => {
     setEditingBatchId(null);
+    setEditingBatchStatus(null);
     setHeader(createEmptyHeader());
     setDraftItems([]);
     setSelectedRowIds([]);
@@ -224,16 +316,13 @@ export default function ReturnDepartmentView({
     setBulkRemarksInput("");
     lastSelectedIdxRef.current = null;
     setItemInput(createEmptyItemDraft());
-    setSelectedRowIds([]);
-    setBulkQtyInput("");
-    setBulkRemarksInput("");
-    lastSelectedIdxRef.current = null;
     setFormError("");
     setFormSuccess("");
   };
 
   const handleOpenDraftForEdit = (batch) => {
     setEditingBatchId(batch.id);
+    setEditingBatchStatus(batch.status || "draft");
     setHeader({
       partyName: batch.partyName || "",
       replacementNo: batch.replacementNo || "",
@@ -242,6 +331,7 @@ export default function ReturnDepartmentView({
       openDate: batch.openDate || "",
       openTime: batch.openTime || ""
     });
+    const lockOldItems = Boolean(batch.status === "submitted" && !isSuperAdmin);
     setDraftItems(
       (batch.items || []).map(it => ({
         id: it.id,
@@ -249,7 +339,8 @@ export default function ReturnDepartmentView({
         category: it.category || "",
         qty: Number(it.qty) || 0,
         condition: it.condition || "Fresh",
-        remarks: it.remarks || ""
+        remarks: it.remarks || "",
+        locked: lockOldItems
       }))
     );
     setItemInput(createEmptyItemDraft());
@@ -278,22 +369,21 @@ export default function ReturnDepartmentView({
     setFormError("");
     if (!itemInput.itemName) {
       setFormError("Select an FG Item Name from the database list.");
-      return;
+      setTimeout(() => itemSelectTriggerRef.current?.focus(), 10);
+      return false;
     }
     const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
     if (!matched) {
       setFormError("Selected Item Name must be an FG item from the existing database.");
-      return;
+      setTimeout(() => itemSelectTriggerRef.current?.focus(), 10);
+      return false;
     }
-    const resolvedCategory = String(itemInput.category || matched.category || "").trim();
-    if (!resolvedCategory) {
-      setFormError("Select a Category for this item.");
-      return;
-    }
+    const resolvedCategory = String(itemInput.category || matched.category || "General").trim();
     const qtyNum = Number(itemInput.qty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       setFormError("Item Qty must be greater than 0.");
-      return;
+      setTimeout(() => qtyInputRef.current?.focus(), 10);
+      return false;
     }
     const newRow = {
       id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -305,19 +395,21 @@ export default function ReturnDepartmentView({
     };
     setDraftItems(prev => [...prev, newRow]);
     setItemInput(createEmptyItemDraft());
+    return true;
   };
 
   const handleUpdateDraftItemField = (index, field, val) => {
     setDraftItems(prev =>
-      prev.map((row, i) => (i === index ? { ...row, [field]: val } : row))
+      prev.map((row, i) => (i === index && !row.locked ? { ...row, [field]: val } : row))
     );
   };
 
   const handleRemoveDraftItem = (index) => {
-    const targetId = draftItems[index]?.id;
+    const target = draftItems[index];
+    if (!target || target.locked) return;
     setDraftItems(prev => prev.filter((_, i) => i !== index));
-    if (targetId) {
-      setSelectedRowIds(prev => prev.filter(id => id !== targetId));
+    if (target.id) {
+      setSelectedRowIds(prev => prev.filter(id => id !== target.id));
     }
   };
 
@@ -325,16 +417,17 @@ export default function ReturnDepartmentView({
     if (allRowsSelected) {
       setSelectedRowIds([]);
     } else {
-      setSelectedRowIds(draftItems.map(r => r.id));
+      setSelectedRowIds(editableDraftItems.map(r => r.id));
     }
     lastSelectedIdxRef.current = null;
   };
 
   const handleToggleRowSelection = (idx, rowId, shiftKey = false) => {
+    if (draftItems[idx]?.locked) return;
     if (shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
       const start = Math.min(lastSelectedIdxRef.current, idx);
       const end = Math.max(lastSelectedIdxRef.current, idx);
-      const rangeIds = draftItems.slice(start, end + 1).map(r => r.id);
+      const rangeIds = draftItems.slice(start, end + 1).filter(r => !r.locked).map(r => r.id);
       setSelectedRowIds(prev => Array.from(new Set([...prev, ...rangeIds])));
     } else {
       setSelectedRowIds(prev =>
@@ -347,24 +440,24 @@ export default function ReturnDepartmentView({
   const handleBulkApplyField = (field, value) => {
     if (selectedIdSet.size === 0) return;
     setDraftItems(prev =>
-      prev.map(row => (selectedIdSet.has(row.id) ? { ...row, [field]: value } : row))
+      prev.map(row => (!row.locked && selectedIdSet.has(row.id) ? { ...row, [field]: value } : row))
     );
   };
 
   const handleBulkRemoveSelected = () => {
     if (selectedIdSet.size === 0) return;
-    setDraftItems(prev => prev.filter(row => !selectedIdSet.has(row.id)));
+    setDraftItems(prev => prev.filter(row => row.locked || !selectedIdSet.has(row.id)));
     setSelectedRowIds([]);
     lastSelectedIdxRef.current = null;
   };
 
   const handleFillDownSelected = (fields = ["qty", "condition", "remarks"]) => {
     if (selectedIdSet.size < 2) return;
-    const firstSelectedRow = draftItems.find(r => selectedIdSet.has(r.id));
+    const firstSelectedRow = draftItems.find(r => !r.locked && selectedIdSet.has(r.id));
     if (!firstSelectedRow) return;
     setDraftItems(prev =>
       prev.map(row => {
-        if (!selectedIdSet.has(row.id)) return row;
+        if (row.locked || !selectedIdSet.has(row.id)) return row;
         const next = { ...row };
         for (const f of fields) {
           next[f] = firstSelectedRow[f];
@@ -380,12 +473,12 @@ export default function ReturnDepartmentView({
     e.stopPropagation();
 
     const row = draftItems[idx];
-    if (!row) return;
+    if (!row || row.locked) return;
 
     if (selectedIdSet.size >= 2 && selectedIdSet.has(row.id)) {
-      const sourceRow = draftItems.find(r => selectedIdSet.has(r.id)) || row;
+      const sourceRow = draftItems.find(r => !r.locked && selectedIdSet.has(r.id)) || row;
       setDraftItems(prev =>
-        prev.map(r => (selectedIdSet.has(r.id) ? { ...r, [field]: sourceRow[field] } : r))
+        prev.map(r => (!r.locked && selectedIdSet.has(r.id) ? { ...r, [field]: sourceRow[field] } : r))
       );
       return;
     }
@@ -393,7 +486,7 @@ export default function ReturnDepartmentView({
     if (idx > 0) {
       const aboveVal = draftItems[idx - 1]?.[field];
       setDraftItems(prev =>
-        prev.map((r, i) => (i === idx ? { ...r, [field]: aboveVal } : r))
+        prev.map((r, i) => (i === idx && !r.locked ? { ...r, [field]: aboveVal } : r))
       );
     }
   };
@@ -504,13 +597,19 @@ export default function ReturnDepartmentView({
         resetForm();
         if (onNavigatePage) onNavigatePage("home", null);
       } else {
-        setFormSuccess(
-          editingBatchId
+        const successLabel =
+          actionMode === "append"
+            ? `New items added to Final Submitted Replacement #${header.replacementNo}.`
+            : actionMode === "admin_update"
+            ? `Admin changes saved for Replacement #${header.replacementNo}.`
+            : editingBatchId
             ? `Draft updated for Replacement #${header.replacementNo}. You have 5 days from Receive Date to finalize.`
-            : `Saved as Draft for Replacement #${header.replacementNo}. Reopen anytime within 5 days to add more items or Final Submit.`
-        );
+            : `Saved as Draft for Replacement #${header.replacementNo}. Reopen anytime within 5 days to add more items or Final Submit.`;
+        setFormSuccess(successLabel);
         if (res.batch) {
           setEditingBatchId(res.batch.id);
+          setEditingBatchStatus(res.batch.status || "draft");
+          const lockOldItems = Boolean(res.batch.status === "submitted" && !isSuperAdmin);
           setDraftItems(
             (res.batch.items || []).map(it => ({
               id: it.id,
@@ -518,10 +617,12 @@ export default function ReturnDepartmentView({
               category: it.category,
               qty: Number(it.qty),
               condition: it.condition,
-              remarks: it.remarks || ""
+              remarks: it.remarks || "",
+              locked: lockOldItems
             }))
           );
           setItemInput(createEmptyItemDraft());
+          setSelectedRowIds([]);
         }
       }
     } finally {
@@ -661,11 +762,31 @@ export default function ReturnDepartmentView({
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <Package size={22} style={{ color: "var(--primary)" }} />
               <div>
-                <h3 style={{ margin: 0, fontSize: "1.15rem" }}>
-                  {editingBatchId ? "Edit Draft — Add More Items / Final Submit" : "Create New Return Entry"}
+                <h3 style={{ margin: 0, fontSize: "1.15rem", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <span>
+                    {isPostSubmitAppendMode
+                      ? "Add New Items to Finalized Entry"
+                      : isAdminEditingFinalized
+                      ? "Admin Full Edit — Finalized Return Entry"
+                      : editingBatchId
+                      ? "Edit Draft — Add More Items / Final Submit"
+                      : "Create New Return Entry"}
+                  </span>
+                  {isPostSubmitAppendMode && (
+                    <span className="badge" style={{ background: "rgba(56, 189, 248, 0.16)", color: "#38bdf8", fontSize: "0.72rem" }}>
+                      <Lock size={11} style={{ marginRight: "4px" }} /> Header &amp; Old Items Locked
+                    </span>
+                  )}
+                  {isAdminEditingFinalized && (
+                    <span className="badge" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#fbbf24", fontSize: "0.72rem" }}>
+                      <ShieldCheck size={11} style={{ marginRight: "4px" }} /> Admin Full Edit
+                    </span>
+                  )}
                 </h3>
                 <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                  Party Name &amp; FG Item Name are loaded strictly from existing database ({partyOptions.length} parties, {itemOptions.length} FG items)
+                  {isPostSubmitAppendMode
+                    ? "Existing items, quantities, and header details are locked after Final Submit. You can add new items below."
+                    : `Party Name & FG Item Name are loaded strictly from existing database (${partyOptions.length} parties, ${itemOptions.length} FG items)`}
                 </span>
               </div>
             </div>
@@ -728,7 +849,8 @@ export default function ReturnDepartmentView({
                   options={partyOptions}
                   placeholder={partyOptions.length ? "Search & select Party Name..." : "No parties found in DB"}
                   searchable={true}
-                  clearable={true}
+                  clearable={!isPostSubmitAppendMode}
+                  disabled={isPostSubmitAppendMode}
                   portal={true}
                   displayCustomValue={false}
                 />
@@ -741,6 +863,7 @@ export default function ReturnDepartmentView({
                   className="form-control"
                   placeholder="e.g. REP-2026-001"
                   value={header.replacementNo}
+                  disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, replacementNo: e.target.value }))}
                 />
               </div>
@@ -754,6 +877,7 @@ export default function ReturnDepartmentView({
                   className="form-control"
                   placeholder="e.g. 5"
                   value={header.parcelQty}
+                  disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, parcelQty: e.target.value }))}
                 />
               </div>
@@ -764,6 +888,7 @@ export default function ReturnDepartmentView({
                   type="date"
                   className="form-control"
                   value={header.receiveDate}
+                  disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, receiveDate: e.target.value }))}
                 />
               </div>
@@ -774,6 +899,7 @@ export default function ReturnDepartmentView({
                   type="date"
                   className="form-control"
                   value={header.openDate}
+                  disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, openDate: e.target.value }))}
                 />
               </div>
@@ -785,12 +911,14 @@ export default function ReturnDepartmentView({
                     type="time"
                     className="form-control"
                     value={header.openTime}
+                    disabled={isPostSubmitAppendMode}
                     onChange={e => setHeader(prev => ({ ...prev, openTime: e.target.value }))}
                   />
                   <button
                     type="button"
                     className="btn btn-sm btn-secondary"
                     title="Set current time"
+                    disabled={isPostSubmitAppendMode}
                     onClick={() => setHeader(prev => ({ ...prev, openTime: getCurrentTimeStr() }))}
                   >
                     <Clock size={14} />
@@ -817,6 +945,7 @@ export default function ReturnDepartmentView({
                 <div>
                   <label className="form-label">FG Item Name (Existing DB Only) *</label>
                   <CustomSelect
+                    triggerRef={itemSelectTriggerRef}
                     value={itemInput.itemName}
                     onChange={handleSelectItemName}
                     options={itemOptions}
@@ -825,26 +954,40 @@ export default function ReturnDepartmentView({
                     clearable={true}
                     portal={true}
                     displayCustomValue={false}
+                    selectOnTab={true}
+                    openOnType={true}
+                    onSelectComplete={() => {
+                      setTimeout(() => {
+                        qtyInputRef.current?.focus();
+                        qtyInputRef.current?.select?.();
+                      }, 15);
+                    }}
+                    onTabNext={() => {
+                      setTimeout(() => {
+                        qtyInputRef.current?.focus();
+                        qtyInputRef.current?.select?.();
+                      }, 15);
+                    }}
                   />
                 </div>
 
                 <div>
-                  <label className="form-label">Category *</label>
-                  <CustomSelect
-                    value={itemInput.category}
-                    onChange={val => setItemInput(prev => ({ ...prev, category: val }))}
-                    options={categoryOptions}
-                    placeholder={categoryOptions.length ? "Select Category..." : "No categories in DB"}
-                    searchable={true}
-                    clearable={true}
-                    portal={true}
-                    displayCustomValue={true}
+                  <label className="form-label">Category</label>
+                  <input
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    className="form-control"
+                    value={itemInput.category || ""}
+                    placeholder="Auto from item"
+                    style={{ opacity: itemInput.category ? 1 : 0.65, cursor: "default", fontWeight: 600 }}
                   />
                 </div>
 
                 <div>
                   <label className="form-label">Qty *</label>
                   <input
+                    ref={qtyInputRef}
                     type="number"
                     min="0.01"
                     step="any"
@@ -852,14 +995,65 @@ export default function ReturnDepartmentView({
                     placeholder="Qty"
                     value={itemInput.qty}
                     onChange={e => setItemInput(prev => ({ ...prev, qty: e.target.value }))}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (handleAddItemRow()) {
+                          setTimeout(() => itemSelectTriggerRef.current?.focus(), 15);
+                        }
+                      } else if (e.key === "Tab" && !e.shiftKey) {
+                        e.preventDefault();
+                        conditionGroupRef.current?.focus();
+                      }
+                    }}
+                    title="Enter = Add Item • Tab = Item Condition"
                   />
                 </div>
 
                 <div>
                   <label className="form-label">Item Condition *</label>
-                  <div style={{ display: "flex", gap: "6px" }}>
+                  <div
+                    ref={conditionGroupRef}
+                    tabIndex={0}
+                    role="radiogroup"
+                    aria-label="Item Condition"
+                    onFocus={() => setConditionFocused(true)}
+                    onBlur={() => setConditionFocused(false)}
+                    onKeyDown={e => {
+                      const k = e.key.toLowerCase();
+                      if (e.key === "ArrowLeft" || k === "f") {
+                        e.preventDefault();
+                        setItemInput(prev => ({ ...prev, condition: "Fresh" }));
+                      } else if (e.key === "ArrowRight" || k === "d") {
+                        e.preventDefault();
+                        setItemInput(prev => ({ ...prev, condition: "Damage" }));
+                      } else if (e.key === " ") {
+                        e.preventDefault();
+                        setItemInput(prev => ({ ...prev, condition: prev.condition === "Fresh" ? "Damage" : "Fresh" }));
+                      } else if (e.key === "Tab" && !e.shiftKey) {
+                        e.preventDefault();
+                        remarksInputRef.current?.focus();
+                      } else if (e.key === "Tab" && e.shiftKey) {
+                        e.preventDefault();
+                        qtyInputRef.current?.focus();
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        remarksInputRef.current?.focus();
+                      }
+                    }}
+                    style={{
+                      display: "flex",
+                      gap: "6px",
+                      borderRadius: "8px",
+                      padding: "2px",
+                      outline: "none",
+                      boxShadow: conditionFocused ? "0 0 0 2px rgba(56, 189, 248, 0.55)" : "none"
+                    }}
+                    title="Arrow Left/Right or F/D to switch • Tab = Remarks"
+                  >
                     <button
                       type="button"
+                      tabIndex={-1}
                       onClick={() => setItemInput(prev => ({ ...prev, condition: "Fresh" }))}
                       className="btn btn-sm"
                       style={{
@@ -875,6 +1069,7 @@ export default function ReturnDepartmentView({
                     </button>
                     <button
                       type="button"
+                      tabIndex={-1}
                       onClick={() => setItemInput(prev => ({ ...prev, condition: "Damage" }))}
                       className="btn btn-sm"
                       style={{
@@ -894,25 +1089,34 @@ export default function ReturnDepartmentView({
                 <div>
                   <label className="form-label">Remarks</label>
                   <input
+                    ref={remarksInputRef}
                     type="text"
                     className="form-control"
                     placeholder="Optional notes..."
                     value={itemInput.remarks}
                     onChange={e => setItemInput(prev => ({ ...prev, remarks: e.target.value }))}
                     onKeyDown={e => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
                         e.preventDefault();
-                        handleAddItemRow();
+                        if (handleAddItemRow()) {
+                          setTimeout(() => itemSelectTriggerRef.current?.focus(), 15);
+                        }
                       }
                     }}
+                    title="Tab or Enter = Add Item & jump to FG Item Name"
                   />
                 </div>
 
                 <div>
                   <button
                     type="button"
+                    tabIndex={-1}
                     className="btn btn-primary"
-                    onClick={handleAddItemRow}
+                    onClick={() => {
+                      if (handleAddItemRow()) {
+                        setTimeout(() => itemSelectTriggerRef.current?.focus(), 15);
+                      }
+                    }}
                     style={{ height: "40px", whiteSpace: "nowrap" }}
                   >
                     <Plus size={16} /> Add Item
@@ -932,8 +1136,8 @@ export default function ReturnDepartmentView({
                       padding: "10px 12px",
                       marginBottom: "8px",
                       borderRadius: "10px",
-                      background: selectedRowIds.length > 0 ? "rgba(56, 189, 248, 0.1)" : "rgba(148, 163, 184, 0.08)",
-                      border: selectedRowIds.length > 0 ? "1px solid rgba(56, 189, 248, 0.4)" : "1px solid var(--border-glass)"
+                      background: selectedIdSet.size > 0 ? "rgba(56, 189, 248, 0.1)" : "rgba(148, 163, 184, 0.08)",
+                      border: selectedIdSet.size > 0 ? "1px solid rgba(56, 189, 248, 0.4)" : "1px solid var(--border-glass)"
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.8rem" }}>
@@ -946,12 +1150,12 @@ export default function ReturnDepartmentView({
                           style={{ width: "15px", height: "15px", cursor: "pointer" }}
                         />
                         <span>
-                          {selectedRowIds.length > 0
-                            ? `${selectedRowIds.length} of ${draftItems.length} selected`
+                          {selectedIdSet.size > 0
+                            ? `${selectedIdSet.size} of ${editableDraftItems.length} selected`
                             : "Select Multiple Rows"}
                         </span>
                       </label>
-                      {selectedRowIds.length > 0 && (
+                      {selectedIdSet.size > 0 && (
                         <button
                           type="button"
                           className="btn btn-sm btn-secondary"
@@ -966,7 +1170,7 @@ export default function ReturnDepartmentView({
                       </span>
                     </div>
 
-                    {selectedRowIds.length > 0 && (
+                    {selectedIdSet.size > 0 && (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                           <input
@@ -1050,7 +1254,7 @@ export default function ReturnDepartmentView({
                           </button>
                         </div>
 
-                        {selectedRowIds.length >= 2 && (
+                        {selectedIdSet.size >= 2 && (
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
@@ -1069,7 +1273,7 @@ export default function ReturnDepartmentView({
                           title="Remove selected rows"
                           style={{ color: "#ef4444", padding: "4px 8px", fontSize: "0.75rem" }}
                         >
-                          <Trash2 size={13} /> Delete ({selectedRowIds.length})
+                          <Trash2 size={13} /> Delete ({selectedIdSet.size})
                         </button>
                       </div>
                     )}
@@ -1078,7 +1282,7 @@ export default function ReturnDepartmentView({
                   <div
                     style={{ overflowX: "auto" }}
                     onKeyDown={e => {
-                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedRowIds.length >= 2) {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedIdSet.size >= 2) {
                         e.preventDefault();
                         handleFillDownSelected(["qty", "condition", "remarks"]);
                       }
@@ -1108,6 +1312,7 @@ export default function ReturnDepartmentView({
                       <tbody>
                         {draftItems.map((row, idx) => {
                           const isSelected = selectedIdSet.has(row.id);
+                          const isLocked = Boolean(row.locked);
                           return (
                             <tr
                               key={row.id || idx}
@@ -1117,15 +1322,16 @@ export default function ReturnDepartmentView({
                                 <input
                                   type="checkbox"
                                   checked={isSelected}
+                                  disabled={isLocked}
                                   onChange={e => handleToggleRowSelection(idx, row.id, e.nativeEvent?.shiftKey)}
                                   onClick={e => {
-                                    if (e.shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
+                                    if (!isLocked && e.shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
                                       e.preventDefault();
                                       handleToggleRowSelection(idx, row.id, true);
                                     }
                                   }}
-                                  title="Select row (Shift+Click for range)"
-                                  style={{ width: "15px", height: "15px", cursor: "pointer" }}
+                                  title={isLocked ? "Locked after Final Submit" : "Select row (Shift+Click for range)"}
+                                  style={{ width: "15px", height: "15px", cursor: isLocked ? "not-allowed" : "pointer" }}
                                 />
                               </td>
                               <td>{idx + 1}</td>
@@ -1142,21 +1348,23 @@ export default function ReturnDepartmentView({
                                   step="any"
                                   className="form-control form-control-sm"
                                   value={row.qty}
+                                  disabled={isLocked}
                                   onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
                                   onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
-                                  title="Press Ctrl+D to fill Qty down"
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Qty down"}
                                 />
                               </td>
                               <td>
                                 <div
                                   style={{ display: "flex", gap: "4px" }}
                                   onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
-                                  title="Press Ctrl+D to fill Condition down"
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Condition down"}
                                 >
                                   {["Fresh", "Damage"].map(cond => (
                                     <button
                                       key={cond}
                                       type="button"
+                                      disabled={isLocked}
                                       onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
                                       onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
                                       className="btn btn-sm"
@@ -1164,6 +1372,7 @@ export default function ReturnDepartmentView({
                                         padding: "3px 8px",
                                         fontSize: "0.75rem",
                                         fontWeight: 700,
+                                        opacity: isLocked && row.condition !== cond ? 0.45 : 1,
                                         background: row.condition === cond
                                           ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
                                           : "transparent",
@@ -1186,21 +1395,28 @@ export default function ReturnDepartmentView({
                                   className="form-control form-control-sm"
                                   value={row.remarks || ""}
                                   placeholder="Remarks"
+                                  disabled={isLocked}
                                   onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
                                   onKeyDown={e => handleCellCtrlD(e, idx, "remarks")}
-                                  title="Press Ctrl+D to fill Remarks down"
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Remarks down"}
                                 />
                               </td>
                               <td style={{ textAlign: "center" }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-secondary"
-                                  onClick={() => handleRemoveDraftItem(idx)}
-                                  title="Remove item"
-                                  style={{ color: "#ef4444", padding: "4px 8px" }}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
+                                {isLocked ? (
+                                  <span className="badge" style={{ background: "rgba(148, 163, 184, 0.14)", color: "var(--text-muted)", fontSize: "0.7rem" }}>
+                                    <Lock size={11} />
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleRemoveDraftItem(idx)}
+                                    title="Remove item"
+                                    style={{ color: "#ef4444", padding: "4px 8px" }}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1242,41 +1458,65 @@ export default function ReturnDepartmentView({
                       <X size={16} /> Cancel Edit
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={isSaving}
-                    onClick={() => handleSave("draft")}
-                    style={{
-                      borderColor: "rgba(245, 158, 11, 0.5)",
-                      color: "#fbbf24",
-                      fontWeight: 700
-                    }}
-                  >
-                    <Save size={16} /> {editingBatchId ? "Update Draft" : "Save as Draft (Partial)"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isSaving}
-                    onClick={() => {
-                      const err = validateHeader();
-                      if (err) {
-                        setFormError(err);
-                        return;
-                      }
-                      const totalCount = draftItems.length + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0);
-                      if (totalCount === 0) {
-                        setFormError("Add at least one opened item before Final Submit to Rejection Store.");
-                        return;
-                      }
-                      setFormError("");
-                      setConfirmSubmitModal({ mode: "editor" });
-                    }}
-                    style={{ fontWeight: 700 }}
-                  >
-                    <Send size={16} /> Final Submit to Store
-                  </button>
+                  {isPostSubmitAppendMode ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isSaving}
+                      onClick={() => handleSave("append")}
+                      style={{ fontWeight: 700 }}
+                    >
+                      <Save size={16} /> {isSaving ? "Saving..." : "Save Added Items"}
+                    </button>
+                  ) : isAdminEditingFinalized ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isSaving}
+                      onClick={() => handleSave("admin_update")}
+                      style={{ fontWeight: 700 }}
+                    >
+                      <Save size={16} /> {isSaving ? "Saving..." : "Save Admin Changes"}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={isSaving}
+                        onClick={() => handleSave("draft")}
+                        style={{
+                          borderColor: "rgba(245, 158, 11, 0.5)",
+                          color: "#fbbf24",
+                          fontWeight: 700
+                        }}
+                      >
+                        <Save size={16} /> {editingBatchId ? "Update Draft" : "Save as Draft (Partial)"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={isSaving}
+                        onClick={() => {
+                          const err = validateHeader();
+                          if (err) {
+                            setFormError(err);
+                            return;
+                          }
+                          const totalCount = draftItems.length + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0);
+                          if (totalCount === 0) {
+                            setFormError("Add at least one opened item before Final Submit to Rejection Store.");
+                            return;
+                          }
+                          setFormError("");
+                          setConfirmSubmitModal({ mode: "editor" });
+                        }}
+                        style={{ fontWeight: 700 }}
+                      >
+                        <Send size={16} /> Final Submit to Store
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -1380,9 +1620,86 @@ export default function ReturnDepartmentView({
         </div>
       )}
 
+      {/* Rejection Store Activity Notifications */}
+      {notifications.length > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: "14px 18px",
+            border: unreadNotifications.length > 0 ? "1px solid rgba(56, 189, 248, 0.45)" : "1px solid var(--border-glass)"
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <div
+              onClick={() => setShowNotifPanel(p => !p)}
+              style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}
+            >
+              <Bell size={18} style={{ color: unreadNotifications.length > 0 ? "#38bdf8" : "var(--text-muted)" }} />
+              <strong style={{ fontSize: "0.92rem" }}>Rejection Store Updates &amp; Notifications</strong>
+              {unreadNotifications.length > 0 && (
+                <span className="badge badge-primary" style={{ fontSize: "0.72rem" }}>
+                  {unreadNotifications.length} new
+                </span>
+              )}
+              {showNotifPanel ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              {unreadNotifications.length > 0 && onMarkNotificationsRead && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => onMarkNotificationsRead(unreadNotifications.map(n => n.id))}
+                  style={{ fontSize: "0.75rem", padding: "3px 10px" }}
+                >
+                  Mark All Read
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showNotifPanel && (
+            <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "6px", maxHeight: "200px", overflowY: "auto" }}>
+              {notifications.slice(0, 12).map(n => (
+                <div
+                  key={n.id}
+                  onClick={() => {
+                    if (!n.isRead && onMarkNotificationsRead) onMarkNotificationsRead([n.id]);
+                  }}
+                  style={{
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid var(--border-glass)",
+                    background: n.isRead
+                      ? "transparent"
+                      : n.type === "taken_in"
+                      ? "rgba(16, 185, 129, 0.08)"
+                      : "rgba(56, 189, 248, 0.08)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    cursor: "pointer"
+                  }}
+                >
+                  <div style={{ fontSize: "0.82rem" }}>
+                    <div style={{ fontWeight: 700, color: n.type === "taken_in" ? "#10b981" : "#38bdf8" }}>
+                      {n.title} {!n.isRead && <span style={{ fontSize: "0.7rem", color: "#ef4444", marginLeft: "6px" }}>• NEW</span>}
+                    </div>
+                    <div style={{ color: "var(--text-main)", marginTop: "2px" }}>{n.description}</div>
+                  </div>
+                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                    {n.createdDate || ""} {n.createdTime || ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Orders & Draft Pendency Report Table */}
       <div className="glass-panel" style={{ padding: "22px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             {[
               { key: "all", label: `All (${stats.totalCount})` },
@@ -1409,10 +1726,10 @@ export default function ReturnDepartmentView({
               <input
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="Search party, replacement no, item..."
+                placeholder="Quick search..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: "34px", minWidth: "230px" }}
+                style={{ paddingLeft: "34px", minWidth: "180px" }}
               />
             </div>
             {onNavigatePage && (
@@ -1432,6 +1749,112 @@ export default function ReturnDepartmentView({
               <RefreshCw size={14} className={loading ? "spin-animation" : ""} />
             </button>
           </div>
+        </div>
+
+        {/* Return Store Dashboard Filters: Date Type, From-To Date, Replacement No, Party Name, Item, Category */}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+            gap: "10px",
+            alignItems: "end",
+            padding: "12px",
+            marginBottom: "14px",
+            borderRadius: "10px",
+            background: "rgba(56, 189, 248, 0.04)",
+            border: "1px solid var(--border-glass)"
+          }}
+        >
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Date Type</label>
+            <select
+              className="form-control form-control-sm"
+              value={dateFieldFilter}
+              onChange={e => setDateFieldFilter(e.target.value)}
+            >
+              <option value="receiveDate">Receive Date</option>
+              <option value="openDate">Open Date</option>
+            </select>
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>From Date</label>
+            <input
+              type="date"
+              className="form-control form-control-sm"
+              value={fromDate}
+              onChange={e => setFromDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>To Date</label>
+            <input
+              type="date"
+              className="form-control form-control-sm"
+              value={toDate}
+              onChange={e => setToDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Replacement No</label>
+            <input
+              type="text"
+              className="form-control form-control-sm"
+              placeholder="Filter Rep No..."
+              value={filterReplacementNo}
+              onChange={e => setFilterReplacementNo(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Party Name</label>
+            <CustomSelect
+              value={filterParty}
+              onChange={val => setFilterParty(val || "")}
+              options={filterPartyOptions}
+              placeholder="All Parties"
+              searchable={true}
+              clearable={true}
+              portal={true}
+              size="sm"
+            />
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Item Name</label>
+            <CustomSelect
+              value={filterItem}
+              onChange={val => setFilterItem(val || "")}
+              options={filterItemOptions}
+              placeholder="All Items"
+              searchable={true}
+              clearable={true}
+              portal={true}
+              size="sm"
+            />
+          </div>
+          <div>
+            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Category</label>
+            <CustomSelect
+              value={filterCategory}
+              onChange={val => setFilterCategory(val || "")}
+              options={filterCategoryOptions}
+              placeholder="All Categories"
+              searchable={true}
+              clearable={true}
+              portal={true}
+              size="sm"
+            />
+          </div>
+          {hasActiveFilters && (
+            <div>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={handleClearFilters}
+                style={{ width: "100%", color: "#ef4444", fontWeight: 600 }}
+              >
+                <X size={13} /> Clear Filters
+              </button>
+            </div>
+          )}
         </div>
 
         {filteredBatches.length === 0 ? (
@@ -1586,14 +2009,53 @@ export default function ReturnDepartmentView({
                               </>
                             )}
                             {!isDraft && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-secondary"
-                                onClick={() => toggleExpand(b.id)}
-                                style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
-                              >
-                                {isExpanded ? "Hide Items" : "View Items"}
-                              </button>
+                              <>
+                                {isSubmitted && !isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleOpenDraftForEdit(b)}
+                                    title="Add new items (existing items locked)"
+                                    style={{ borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8", fontWeight: 700, padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
+                                  >
+                                    <Plus size={13} /> Add Items
+                                  </button>
+                                )}
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleOpenDraftForEdit(b)}
+                                    title="Admin Full Edit (Party, Items, Qty)"
+                                    style={{ borderColor: "rgba(245, 158, 11, 0.45)", color: "#fbbf24", fontWeight: 700, padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
+                                  >
+                                    <Edit3 size={13} /> Edit
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  onClick={() => toggleExpand(b.id)}
+                                  style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
+                                >
+                                  {isExpanded ? "Hide Items" : "View Items"}
+                                </button>
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    style={{ color: "#ef4444", padding: "5px 8px", whiteSpace: "nowrap" }}
+                                    onClick={async () => {
+                                      if (window.confirm(`Admin Delete: Remove Replacement #${b.replacementNo} permanently?`)) {
+                                        await onDeleteBatch(b.id);
+                                      }
+                                    }}
+                                    title="Admin Delete Entry"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>
@@ -1646,6 +2108,31 @@ export default function ReturnDepartmentView({
                                 <strong>Store Remarks:</strong> {b.storeRemarks}
                               </div>
                             )}
+                            {(() => {
+                              let logs = [];
+                              try {
+                                const parsed = JSON.parse(b.storeEditLog || "[]");
+                                if (Array.isArray(parsed)) logs = parsed;
+                              } catch {
+                                logs = [];
+                              }
+                              if (logs.length === 0) return null;
+                              return (
+                                <div style={{ marginTop: "8px", padding: "8px 10px", borderRadius: "8px", background: "rgba(56, 189, 248, 0.08)", border: "1px solid rgba(56, 189, 248, 0.25)", fontSize: "0.8rem" }}>
+                                  <strong style={{ color: "#38bdf8" }}>Rejection Store Edit History:</strong>
+                                  <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
+                                    {logs.map((entry, li) => (
+                                      <li key={li}>
+                                        <span>{(entry.changes || []).join("; ")}</span>
+                                        <span style={{ color: "var(--text-muted)", marginLeft: "6px" }}>
+                                          ({entry.by || "Store"} • {entry.date || ""} {entry.time || ""})
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              );
+                            })()}
                           </td>
                         </tr>
                       )}

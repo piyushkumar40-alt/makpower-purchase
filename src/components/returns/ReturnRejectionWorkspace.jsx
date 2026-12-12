@@ -18,6 +18,7 @@ export default function ReturnRejectionWorkspace({
   const [internalEditId, setInternalEditId] = useState(null);
   const [masters, setMasters] = useState({ parties: [], items: [], categories: [] });
   const [batches, setBatches] = useState([]);
+  const [notifications, setNotifications] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -46,12 +47,15 @@ export default function ReturnRejectionWorkspace({
     if (!silent) setLoadingData(true);
     setLoadError("");
     try {
-      const [mastersRes, batchesRes] = await Promise.all([
+      const shouldLoadNotifications = !isRejectionOnly;
+      const [mastersRes, batchesRes, notifRes] = await Promise.all([
         authFetch("/api/returns/masters"),
-        authFetch("/api/returns/batches")
+        authFetch("/api/returns/batches"),
+        shouldLoadNotifications ? authFetch("/api/returns/notifications") : Promise.resolve(null)
       ]);
       const mastersData = await mastersRes.json();
       const batchesData = await batchesRes.json();
+      const notifData = notifRes ? await notifRes.json().catch(() => null) : null;
       if (!mastersRes.ok || !mastersData?.success) {
         setLoadError(mastersData?.error || "Unable to load Party & Item database lists.");
       } else {
@@ -66,12 +70,18 @@ export default function ReturnRejectionWorkspace({
       } else {
         setBatches(batchesData.batches || []);
       }
+      if (notifData?.success && Array.isArray(notifData.notifications)) {
+        setNotifications(notifData.notifications);
+        window.dispatchEvent(new CustomEvent("makpower_returns_notifications_updated", {
+          detail: { notifications: notifData.notifications }
+        }));
+      }
     } catch (err) {
       setLoadError(err?.message || "Failed to load Return & Rejection data.");
     } finally {
       if (!silent) setLoadingData(false);
     }
-  }, [currentUser, authFetch]);
+  }, [currentUser, authFetch, isRejectionOnly]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -159,11 +169,11 @@ export default function ReturnRejectionWorkspace({
     }
   };
 
-  const handleTakeInBatch = async (id, storeRemarks) => {
+  const handleTakeInBatch = async (id, storeRemarks, items = undefined) => {
     try {
       const res = await authFetch(`/api/returns/batches/${encodeURIComponent(id)}/take-in`, {
         method: "POST",
-        body: JSON.stringify({ storeRemarks })
+        body: JSON.stringify({ storeRemarks, items })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -173,6 +183,42 @@ export default function ReturnRejectionWorkspace({
       return { success: true, batch: data.batch };
     } catch (err) {
       return { success: false, error: err.message || "Take In failed." };
+    }
+  };
+
+  const handleStoreEditBatch = async (id, { items, storeRemarks }) => {
+    try {
+      const res = await authFetch(`/api/returns/batches/${encodeURIComponent(id)}/store-edit`, {
+        method: "PUT",
+        body: JSON.stringify({ items, storeRemarks })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to save store edits." };
+      }
+      await loadSystemData(true);
+      return { success: true, batch: data.batch };
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to save store edits." };
+    }
+  };
+
+  const handleMarkNotificationsRead = async (ids = null) => {
+    try {
+      await authFetch("/api/returns/notifications/read", {
+        method: "POST",
+        body: JSON.stringify({ ids })
+      });
+      setNotifications(prev => {
+        const idSet = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+        const next = prev.map(n => (!idSet || idSet.has(n.id) ? { ...n, isRead: true } : n));
+        window.dispatchEvent(new CustomEvent("makpower_returns_notifications_updated", {
+          detail: { notifications: next }
+        }));
+        return next;
+      });
+    } catch {
+      // ignore
     }
   };
 
@@ -297,9 +343,11 @@ export default function ReturnRejectionWorkspace({
 
       {activeDepartmentMode === "return_dept" ? (
         <ReturnDepartmentView
-          key={`${effectivePageMode}-${effectiveEditBatchId || "new"}`}
+          key={`${effectivePageMode}-${initialStatusTab}-${effectiveEditBatchId || "new"}`}
           masters={masters}
           batches={batches}
+          notifications={notifications}
+          isSuperAdmin={isSuperAdmin}
           loading={loadingData}
           pageMode={effectivePageMode}
           initialStatusTab={initialStatusTab}
@@ -309,13 +357,21 @@ export default function ReturnRejectionWorkspace({
           onSaveBatch={handleSaveBatch}
           onFinalSubmitBatch={handleFinalSubmitBatch}
           onDeleteBatch={handleDeleteBatch}
+          onMarkNotificationsRead={handleMarkNotificationsRead}
         />
       ) : (
         <RejectionDepartmentView
+          masters={masters}
           batches={batches}
+          isSuperAdmin={isSuperAdmin}
           loading={loadingData}
           onRefresh={() => loadSystemData(false)}
           onTakeInBatch={handleTakeInBatch}
+          onStoreEditBatch={handleStoreEditBatch}
+          onAdminEditBatch={(batch) => {
+            setAdminSubView("return_dept");
+            handleNavigateReturnPage("create", batch.id);
+          }}
         />
       )}
     </div>

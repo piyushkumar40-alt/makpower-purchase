@@ -1,8 +1,9 @@
 import React, { useState, useMemo } from "react";
 import {
   CheckCircle2, Clock, PackageCheck, Search, Download, ChevronDown,
-  ChevronRight, Layers, RefreshCw, AlertTriangle, Eye, X, FileText, FileDown
+  ChevronRight, Layers, RefreshCw, AlertTriangle, Eye, X, FileText, FileDown, Save, Edit3
 } from "lucide-react";
+import CustomSelect from "../CustomSelect";
 import { downloadReturnBatchPdf } from "./returnPdfExport";
 
 function getTodayDateStr() {
@@ -11,19 +12,42 @@ function getTodayDateStr() {
 }
 
 export default function RejectionDepartmentView({
+  masters,
   batches,
+  isSuperAdmin = false,
   loading,
   onRefresh,
-  onTakeInBatch
+  onTakeInBatch,
+  onStoreEditBatch,
+  onAdminEditBatch
 }) {
   const [activeTab, setActiveTab] = useState("pending"); // pending | taken_in | summary
   const [searchQuery, setSearchQuery] = useState("");
   const [conditionFilter, setConditionFilter] = useState("all"); // all | Fresh | Damage
   const [expandedIds, setExpandedIds] = useState({});
   const [inspectBatch, setInspectBatch] = useState(null);
+  const [editableItems, setEditableItems] = useState([]);
   const [storeRemarks, setStoreRemarks] = useState("");
+  const [modalError, setModalError] = useState("");
   const [submittingTakeIn, setSubmittingTakeIn] = useState(false);
+  const [savingStoreEdits, setSavingStoreEdits] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
+
+  const itemOptions = useMemo(() => {
+    return (masters?.items || []).map(it => ({
+      value: it.name,
+      label: it.name,
+      sublabel: it.category ? `Category: ${it.category}` : "FG Item"
+    }));
+  }, [masters?.items]);
+
+  const itemsLookup = useMemo(() => {
+    const map = new Map();
+    for (const it of masters?.items || []) {
+      map.set(it.name.toLowerCase(), it);
+    }
+    return map;
+  }, [masters?.items]);
 
   const pendingBatches = useMemo(() => (batches || []).filter(b => b.status === "submitted"), [batches]);
   const takenInBatches = useMemo(() => (batches || []).filter(b => b.status === "taken_in"), [batches]);
@@ -106,18 +130,120 @@ export default function RejectionDepartmentView({
 
   const handleOpenInspect = (batch) => {
     setInspectBatch(batch);
+    setEditableItems(
+      (batch.items || []).map(it => ({
+        id: it.id,
+        itemName: it.itemName || "",
+        category: it.category || "",
+        qty: String(it.qty ?? ""),
+        condition: it.condition || "Fresh",
+        remarks: it.remarks || ""
+      }))
+    );
     setStoreRemarks(batch.storeRemarks || "");
+    setModalError("");
     setActionMsg(null);
+  };
+
+  const handleUpdateInspectItemName = (index, val) => {
+    const matched = itemsLookup.get(String(val || "").trim().toLowerCase());
+    setEditableItems(prev =>
+      prev.map((row, i) =>
+        i === index
+          ? {
+              ...row,
+              itemName: matched ? matched.name : val,
+              category: matched ? (matched.category || row.category) : row.category
+            }
+          : row
+      )
+    );
+  };
+
+  const handleUpdateInspectItemQty = (index, val) => {
+    setEditableItems(prev =>
+      prev.map((row, i) => (i === index ? { ...row, qty: val } : row))
+    );
+  };
+
+  const validateEditableItems = () => {
+    for (let i = 0; i < editableItems.length; i++) {
+      const it = editableItems[i];
+      if (!String(it.itemName || "").trim()) {
+        return `Row ${i + 1}: Item Name cannot be empty.`;
+      }
+      const q = Number(it.qty);
+      if (!Number.isFinite(q) || q <= 0) {
+        return `Row ${i + 1} (${it.itemName}): Qty must be greater than 0.`;
+      }
+    }
+    return null;
+  };
+
+  const inspectSummary = useMemo(() => {
+    const fresh = editableItems
+      .filter(i => i.condition === "Fresh")
+      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    const dmg = editableItems
+      .filter(i => i.condition === "Damage")
+      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    return { fresh, dmg };
+  }, [editableItems]);
+
+  const handleSaveStoreEditsOnly = async () => {
+    if (!inspectBatch || !onStoreEditBatch) return;
+    setModalError("");
+    const err = validateEditableItems();
+    if (err) {
+      setModalError(err);
+      return;
+    }
+    setSavingStoreEdits(true);
+    try {
+      const payloadItems = editableItems.map(it => ({
+        id: it.id,
+        itemName: String(it.itemName || "").trim(),
+        category: it.category,
+        qty: Number(it.qty)
+      }));
+      const res = await onStoreEditBatch(inspectBatch.id, {
+        items: payloadItems,
+        storeRemarks
+      });
+      if (!res.success) {
+        setModalError(res.error || "Failed to save store edits.");
+        return;
+      }
+      setActionMsg({
+        type: "success",
+        text: `Updated items for Replacement #${inspectBatch.replacementNo} and notified Return Department.`
+      });
+      setInspectBatch(null);
+    } finally {
+      setSavingStoreEdits(false);
+    }
   };
 
   const handleConfirmTakeIn = async () => {
     if (!inspectBatch) return;
+    setModalError("");
+    const err = validateEditableItems();
+    if (err) {
+      setModalError(err);
+      return;
+    }
     setSubmittingTakeIn(true);
     setActionMsg(null);
     try {
-      const res = await onTakeInBatch(inspectBatch.id, storeRemarks);
+      const payloadItems = editableItems.map(it => ({
+        id: it.id,
+        itemName: String(it.itemName || "").trim(),
+        category: it.category,
+        qty: Number(it.qty)
+      }));
+      const res = await onTakeInBatch(inspectBatch.id, storeRemarks, payloadItems);
       if (!res.success) {
-        setActionMsg({ type: "error", text: res.error || "Failed to take in batch." });
+        setModalError(res.error || "Failed to take in batch.");
         return;
       }
       setActionMsg({
@@ -442,7 +568,18 @@ export default function RejectionDepartmentView({
                                 onClick={() => handleOpenInspect(b)}
                                 style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                               >
-                                <Eye size={14} /> View Details
+                                <Eye size={14} /> View / Edit Qty
+                              </button>
+                            )}
+                            {isSuperAdmin && onAdminEditBatch && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                onClick={() => onAdminEditBatch(b)}
+                                title="Admin Full Edit"
+                                style={{ padding: "5px 9px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
+                              >
+                                <Edit3 size={13} /> Admin Edit
                               </button>
                             )}
                           </div>
@@ -548,29 +685,58 @@ export default function RejectionDepartmentView({
               <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Open Date & Time</span><strong>{inspectBatch.openDate || "—"} {inspectBatch.openTime || ""}</strong></div>
               <div>
                 <span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Fresh / Damage</span>
-                <strong style={{ color: "#10b981" }}>{inspectBatch.freshQty} Fresh</strong> / <strong style={{ color: "#ef4444" }}>{inspectBatch.damageQty} Dmg</strong>
+                <strong style={{ color: "#10b981" }}>{inspectSummary.fresh} Fresh</strong> / <strong style={{ color: "#ef4444" }}>{inspectSummary.dmg} Dmg</strong>
               </div>
             </div>
+
+            {modalError && (
+              <div className="alert-strip alert-danger" style={{ marginBottom: "12px" }}>
+                <AlertTriangle size={15} />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <div style={{ overflowX: "auto", marginBottom: "16px" }}>
               <table className="table table-sm align-middle mb-0">
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Item Name</th>
+                    <th style={{ minWidth: "220px" }}>Item Name (Editable)</th>
                     <th>Category</th>
-                    <th>Qty</th>
+                    <th style={{ width: "110px" }}>Qty (Editable)</th>
                     <th>Condition</th>
                     <th>Remarks</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(inspectBatch.items || []).map((it, idx) => (
+                  {editableItems.map((it, idx) => (
                     <tr key={it.id || idx}>
                       <td>{idx + 1}</td>
-                      <td style={{ fontWeight: 600 }}>{it.itemName}</td>
-                      <td>{it.category}</td>
-                      <td style={{ fontWeight: 700 }}>{it.qty}</td>
+                      <td>
+                        <CustomSelect
+                          value={it.itemName}
+                          onChange={val => handleUpdateInspectItemName(idx, val)}
+                          options={itemOptions}
+                          placeholder="Select or edit item..."
+                          searchable={true}
+                          clearable={false}
+                          portal={true}
+                          size="sm"
+                          displayCustomValue={true}
+                        />
+                      </td>
+                      <td>{it.category || "—"}</td>
+                      <td>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          className="form-control form-control-sm"
+                          value={it.qty}
+                          onChange={e => handleUpdateInspectItemQty(idx, e.target.value)}
+                          style={{ fontWeight: 700 }}
+                        />
+                      </td>
                       <td>
                         <span
                           className="badge"
@@ -589,51 +755,68 @@ export default function RejectionDepartmentView({
               </table>
             </div>
 
+            <div style={{ marginBottom: "16px" }}>
+              <label className="form-label">Rejection Store Remarks (Optional)</label>
+              <textarea
+                className="form-control"
+                rows={2}
+                placeholder="Add store verification / rack / take-in notes..."
+                value={storeRemarks}
+                onChange={e => setStoreRemarks(e.target.value)}
+              />
+            </div>
+
             {inspectBatch.status === "submitted" ? (
-              <>
-                <div style={{ marginBottom: "16px" }}>
-                  <label className="form-label">Rejection Store Remarks (Optional)</label>
-                  <textarea
-                    className="form-control"
-                    rows={2}
-                    placeholder="Add store verification / rack / take-in notes..."
-                    value={storeRemarks}
-                    onChange={e => setStoreRemarks(e.target.value)}
-                  />
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => downloadReturnBatchPdf({ ...inspectBatch, items: editableItems.map(i => ({ ...i, qty: Number(i.qty) || 0 })) })}
+                  style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                >
+                  <FileDown size={16} /> Download PDF
+                </button>
+                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)} disabled={submittingTakeIn || savingStoreEdits}>
+                    Cancel
+                  </button>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => downloadReturnBatchPdf(inspectBatch)}
-                    style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
+                    onClick={handleSaveStoreEditsOnly}
+                    disabled={submittingTakeIn || savingStoreEdits}
+                    style={{ borderColor: "rgba(56, 189, 248, 0.5)", color: "#38bdf8", fontWeight: 700 }}
                   >
-                    <FileDown size={16} /> Download PDF
+                    <Save size={15} /> {savingStoreEdits ? "Saving..." : "Save Edits Only"}
                   </button>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)} disabled={submittingTakeIn}>
-                      Cancel
-                    </button>
-                    <button type="button" className="btn btn-primary" onClick={handleConfirmTakeIn} disabled={submittingTakeIn}>
-                      <CheckCircle2 size={16} /> {submittingTakeIn ? "Taking In..." : "Confirm Take In to Store"}
-                    </button>
-                  </div>
+                  <button type="button" className="btn btn-primary" onClick={handleConfirmTakeIn} disabled={submittingTakeIn || savingStoreEdits}>
+                    <CheckCircle2 size={16} /> {submittingTakeIn ? "Taking In..." : "Confirm Take In to Store"}
+                  </button>
                 </div>
-              </>
+              </div>
             ) : (
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", paddingTop: "10px", borderTop: "1px solid var(--border-glass)" }}>
                 <div style={{ fontSize: "0.84rem", color: "#10b981" }}>
                   Taken in on {inspectBatch.takenInAt ? new Date(inspectBatch.takenInAt).toLocaleString() : "—"}
                   {inspectBatch.storeRemarks ? ` • Remarks: ${inspectBatch.storeRemarks}` : ""}
                 </div>
-                <div style={{ display: "flex", gap: "8px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => downloadReturnBatchPdf(inspectBatch)}
+                    onClick={() => downloadReturnBatchPdf({ ...inspectBatch, items: editableItems.map(i => ({ ...i, qty: Number(i.qty) || 0 })) })}
                     style={{ borderColor: "rgba(16, 185, 129, 0.45)", color: "#10b981", fontWeight: 700 }}
                   >
                     <FileDown size={15} /> Download PDF
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleSaveStoreEditsOnly}
+                    disabled={savingStoreEdits}
+                    style={{ fontWeight: 700 }}
+                  >
+                    <Save size={15} /> {savingStoreEdits ? "Saving..." : "Save Store Edits"}
                   </button>
                   <button type="button" className="btn btn-secondary" onClick={() => setInspectBatch(null)}>
                     Close

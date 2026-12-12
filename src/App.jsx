@@ -849,6 +849,44 @@ export default function App() {
     }
   }, [currentUser?.id, getReadStorageKey]);
 
+  // Return System Notifications state (synced with backend & ReturnRejectionWorkspace)
+  const [returnNotifications, setReturnNotifications] = useState([]);
+
+  useEffect(() => {
+    const onRetNotifEvent = (e) => {
+      if (Array.isArray(e?.detail?.notifications)) {
+        setReturnNotifications(e.detail.notifications);
+      }
+    };
+    window.addEventListener("makpower_returns_notifications_updated", onRetNotifEvent);
+    return () => window.removeEventListener("makpower_returns_notifications_updated", onRetNotifEvent);
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser || (currentUser.role !== "return_dept" && currentUser.role !== "superadmin")) {
+      setReturnNotifications([]);
+      return;
+    }
+    const headers = {};
+    if (currentUser.role === "superadmin") {
+      headers["X-Admin-Id"] = currentUser.id || currentUser.email || "u-admin";
+    } else {
+      const tok = currentUser.returnToken || localStorage.getItem("ret_sys_token") || "";
+      if (!tok) return;
+      headers.Authorization = `Bearer ${tok}`;
+    }
+    let cancelled = false;
+    fetch("/api/returns/notifications", { headers })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data?.success && Array.isArray(data.notifications)) {
+          setReturnNotifications(data.notifications);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [currentUser?.id, currentUser?.role]);
+
   // Safe cumulative mark-as-read: performs set union so previous read IDs are never wiped out
   const markNotificationsAsRead = useCallback((idsToMark) => {
     const list = Array.isArray(idsToMark) ? idsToMark : [idsToMark];
@@ -861,7 +899,23 @@ export default function App() {
       } catch (e) {}
       return next;
     });
-  }, [currentUser?.id, getReadStorageKey]);
+    const retIds = list.filter(id => String(id).startsWith("ret-notif-"));
+    if (retIds.length > 0 && currentUser) {
+      setReturnNotifications(prev => prev.map(n => (retIds.includes(n.id) ? { ...n, isRead: true } : n)));
+      const headers = { "Content-Type": "application/json" };
+      if (currentUser.role === "superadmin") {
+        headers["X-Admin-Id"] = currentUser.id || currentUser.email || "u-admin";
+      } else {
+        const tok = currentUser.returnToken || localStorage.getItem("ret_sys_token") || "";
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+      }
+      fetch("/api/returns/notifications/read", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ids: retIds })
+      }).catch(() => {});
+    }
+  }, [currentUser, getReadStorageKey]);
 
   // Audio Chime notification on new work / live updates
   const playNotificationSound = useCallback(() => {
@@ -1428,6 +1482,25 @@ export default function App() {
       });
     });
 
+    // Return & Rejection Store Notifications for Return Department & Admin
+    if (cleanRole === "return_dept" || cleanRole === "superadmin") {
+      (returnNotifications || []).forEach(rn => {
+        if (!rn || !rn.id) return;
+        const ts = rn.createdAt ? new Date(rn.createdAt).getTime() : Date.now();
+        const displayTime = `${rn.createdDate || ""} ${rn.createdTime || ""}`.trim();
+        list.push({
+          id: rn.id,
+          title: rn.title || "Rejection Store Update",
+          description: rn.description || "",
+          time: displayTime || "Just now",
+          timestamp: Number.isFinite(ts) ? ts : Date.now(),
+          read: Boolean(rn.isRead) || readSet.has(rn.id),
+          type: rn.type === "taken_in" ? "ledger_updated" : "vendor_assigned",
+          targetView: "returns"
+        });
+      });
+    }
+
     return list.sort((a, b) => {
       // 1. Unread notifications appear first
       if (a.read !== b.read) return a.read ? 1 : -1;
@@ -1452,7 +1525,7 @@ export default function App() {
       const pB = priorityMap[b.type] || 20;
       return pA - pB;
     });
-  }, [currentUser, crmPartyRemarks, crmParties, requests, cargos, vendors, readNotificationIds, activeView]);
+  }, [currentUser, crmPartyRemarks, crmParties, requests, cargos, vendors, readNotificationIds, activeView, returnNotifications]);
 
   const unreadNotificationsCount = userNotifications.filter(n => !n.read).length;
 
