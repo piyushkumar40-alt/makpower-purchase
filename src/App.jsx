@@ -2229,6 +2229,27 @@ export default function App() {
 
       return { success: true };
     }
+
+    // Fallback check against isolated Return & Rejection System accounts (/returns)
+    try {
+      const retRes = await fetch("/api/returns/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: cleanEmail, password: cleanPass })
+      });
+      if (retRes.ok) {
+        const retData = await retRes.json();
+        if (retData?.success && retData.token && retData.user) {
+          localStorage.setItem("ret_sys_token", retData.token);
+          localStorage.setItem("ret_sys_user", JSON.stringify(retData.user));
+          window.location.href = "/returns";
+          return { success: true };
+        }
+      }
+    } catch (err) {
+      console.warn("Return system auth fallback notice:", err);
+    }
+
     return { success: false, message: "Invalid email, password, or inactive account." };
   };
 

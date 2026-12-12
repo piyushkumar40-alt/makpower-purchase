@@ -66,11 +66,11 @@ export default function LoginPage({ onLogin, onEnterAsGuest, users }) {
             <div style={{ position: "relative" }}>
               <Mail size={16} style={{ position: "absolute", left: "14px", top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
               <input 
-                type="email" 
+                type="text" 
                 name="user_login_email"
                 autoComplete="off"
                 className="form-control" 
-                placeholder="user@company.com" 
+                placeholder="user@company.com or Login ID" 
                 value={email}
                 onChange={e => setEmail(e.target.value)}
                 required

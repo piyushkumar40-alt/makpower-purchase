@@ -907,6 +907,35 @@ export default function SuperAdminDashboard({
   const [pError, setPError] = useState("");
   const [pSuccess, setPSuccess] = useState("");
   const [staffFilterTab, setStaffFilterTab] = useState("all");
+  const [returnUsers, setReturnUsers] = useState([]);
+
+  const fetchReturnUsers = useCallback(async () => {
+    const adminId = currentUser?.id || currentUserId || "u-admin";
+    try {
+      const res = await fetch(`/api/returns/admin/users?adminId=${encodeURIComponent(adminId)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success && Array.isArray(data.users)) {
+          setReturnUsers(data.users);
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to load Return & Rejection accounts:", err);
+    }
+  }, [currentUser?.id, currentUserId]);
+
+  useEffect(() => {
+    if (subTab === "purchasers") {
+      fetchReturnUsers();
+    }
+  }, [subTab, fetchReturnUsers]);
+
+  const combinedStaffMembers = useMemo(() => {
+    const base = effectiveUsers || [];
+    const seen = new Set(base.map(u => u.id));
+    const extras = (returnUsers || []).filter(u => !seen.has(u.id));
+    return [...base, ...extras];
+  }, [effectiveUsers, returnUsers]);
 
   // Staff Edit State
   const [editingStaffId, setEditingStaffId] = useState(null);
@@ -1481,7 +1510,7 @@ export default function SuperAdminDashboard({
                     className={`btn btn-sm ${staffFilterTab === "all" ? "btn-primary" : "btn-secondary"}`}
                     style={{ fontSize: "0.78rem" }}
                   >
-                    All Users ({effectiveUsers.filter(u => u.role !== "superadmin" && u.status !== "inactive" && u.status !== "disabled").length})
+                    All Users ({combinedStaffMembers.filter(u => u.role !== "superadmin" && u.status !== "inactive" && u.status !== "disabled").length})
                   </button>
                   <button 
                     type="button" 
@@ -1489,7 +1518,7 @@ export default function SuperAdminDashboard({
                     className={`btn btn-sm ${staffFilterTab === "crm" ? "btn-primary" : "btn-secondary"}`}
                     style={{ fontSize: "0.78rem", background: staffFilterTab === "crm" ? "linear-gradient(135deg, #0284c7, #6366f1)" : "" }}
                   >
-                    💼 CRM ({effectiveUsers.filter(u => u.role === "crm" && u.status !== "inactive" && u.status !== "disabled").length})
+                    💼 CRM ({combinedStaffMembers.filter(u => u.role === "crm" && u.status !== "inactive" && u.status !== "disabled").length})
                   </button>
                   <button 
                     type="button" 
@@ -1497,7 +1526,7 @@ export default function SuperAdminDashboard({
                     className={`btn btn-sm ${staffFilterTab === "sales" ? "btn-primary" : "btn-secondary"}`}
                     style={{ fontSize: "0.78rem" }}
                   >
-                    🟢 Field Sales ({effectiveUsers.filter(u => (u.role === "asm" || u.role === "tsm" || u.role === "rsm") && u.status !== "inactive" && u.status !== "disabled").length})
+                    🟢 Field Sales ({combinedStaffMembers.filter(u => (u.role === "asm" || u.role === "tsm" || u.role === "rsm") && u.status !== "inactive" && u.status !== "disabled").length})
                   </button>
                   <button 
                     type="button" 
@@ -1505,7 +1534,7 @@ export default function SuperAdminDashboard({
                     className={`btn btn-sm ${staffFilterTab === "purchaser" ? "btn-primary" : "btn-secondary"}`}
                     style={{ fontSize: "0.78rem" }}
                   >
-                    🛒 Purchasers ({effectiveUsers.filter(u => (u.role === "purchaser" || u.role === "purchase_manager") && u.status !== "inactive" && u.status !== "disabled").length})
+                    🛒 Purchasers ({combinedStaffMembers.filter(u => (u.role === "purchaser" || u.role === "purchase_manager") && u.status !== "inactive" && u.status !== "disabled").length})
                   </button>
                   <button 
                     type="button" 
@@ -1513,17 +1542,55 @@ export default function SuperAdminDashboard({
                     className={`btn btn-sm ${staffFilterTab === "ops" ? "btn-primary" : "btn-secondary"}`}
                     style={{ fontSize: "0.78rem" }}
                   >
-                    📦 Operations & Updates ({effectiveUsers.filter(u => (u.role === "rahul" || u.role === "nitin" || u.role === "coordinator") && u.status !== "inactive" && u.status !== "disabled").length})
+                    📦 Operations & Updates ({combinedStaffMembers.filter(u => (u.role === "rahul" || u.role === "nitin" || u.role === "coordinator") && u.status !== "inactive" && u.status !== "disabled").length})
+                  </button>
+                  <button 
+                    type="button" 
+                    onClick={() => setStaffFilterTab("rejection")}
+                    className={`btn btn-sm ${staffFilterTab === "rejection" ? "btn-primary" : "btn-secondary"}`}
+                    style={{ fontSize: "0.78rem", background: staffFilterTab === "rejection" ? "linear-gradient(135deg, #f59e0b, #ef4444)" : "" }}
+                  >
+                    🔄 Rejection ({combinedStaffMembers.filter(u => (u.role === "return_dept" || u.role === "rejection_dept") && u.status !== "inactive" && u.status !== "disabled").length})
                   </button>
                 </div>
 
+                {staffFilterTab === "rejection" && (
+                  <div style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                    padding: "10px 14px",
+                    borderRadius: "10px",
+                    background: "rgba(245, 158, 11, 0.08)",
+                    border: "1px solid rgba(245, 158, 11, 0.28)",
+                    marginBottom: "14px",
+                    fontSize: "0.8rem"
+                  }}>
+                    <span style={{ color: "var(--text-main)" }}>
+                      Separate Return &amp; Rejection System accounts (<code>return_users</code> table).
+                    </span>
+                    <a
+                      href="/returns"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-sm btn-primary"
+                      style={{ textDecoration: "none", fontSize: "0.75rem" }}
+                    >
+                      <ExternalLink size={12} /> Open /returns Portal
+                    </a>
+                  </div>
+                )}
+
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                  {effectiveUsers.filter(u => {
+                  {combinedStaffMembers.filter(u => {
                     if (u.role === "superadmin" || u.status === "inactive" || u.status === "disabled") return false;
                     if (staffFilterTab === "crm") return u.role === "crm";
                     if (staffFilterTab === "sales") return u.role === "asm" || u.role === "tsm" || u.role === "rsm";
                     if (staffFilterTab === "purchaser") return u.role === "purchaser" || u.role === "purchase_manager";
                     if (staffFilterTab === "ops") return u.role === "rahul" || u.role === "nitin" || u.role === "coordinator";
+                    if (staffFilterTab === "rejection") return u.role === "return_dept" || u.role === "rejection_dept" || u.isReturnSystemUser;
                     return true;
                   }).map(staff => {
                     const getRoleLabel = (role) => {
@@ -1535,29 +1602,39 @@ export default function SuperAdminDashboard({
                       if (role === "asm") return "Area Sales Manager";
                       if (role === "tsm") return "Territory Sales Manager";
                       if (role === "rsm") return "Regional Sales Manager";
+                      if (role === "return_dept") return "Return Department";
+                      if (role === "rejection_dept") return "Rejection Department";
                       return "Purchaser";
                     };
                     const isPurchaser = (staff.role === "purchaser" || staff.role === "purchase_manager") && staff.role !== "rahul";
                     const isCrmStaff = staff.role === "crm" || staff.role === "asm" || staff.role === "tsm" || staff.role === "rsm";
                     const isRahul = staff.role === "rahul";
                     const isNitin = staff.role === "nitin";
+                    const isReturnDept = staff.role === "return_dept";
+                    const isRejectionDept = staff.role === "rejection_dept";
+                    const isRejectionCategory = isReturnDept || isRejectionDept || Boolean(staff.isReturnSystemUser);
                     const activeRequests = isPurchaser ? requests.filter(r => isRequestForUser(r, staff, effectiveUsers) && r.isMaterialRec !== "Yes").length : 0;
                     return (
                       <div key={staff.id} className="glass-panel" style={{ padding: "14px 18px", display: "flex", flexDirection: "column", gap: "10px", background: "rgba(255, 255, 255, 0.01)" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                           <div>
-                            <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}>
+                            <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                               {staff.name}
                               <span className="badge" style={{ 
                                 fontSize: "0.65rem", 
                                 padding: "2px 8px", 
-                                background: isCrmStaff ? "rgba(99, 102, 241, 0.15)" : isRahul ? "rgba(16, 185, 129, 0.15)" : isNitin ? "rgba(236, 72, 153, 0.15)" : "rgba(56, 189, 248, 0.12)", 
-                                color: isCrmStaff ? "#a5b4fc" : isRahul ? "#10b981" : isNitin ? "#ec4899" : "#38bdf8", 
-                                border: isCrmStaff ? "1px solid rgba(99, 102, 241, 0.3)" : isRahul ? "1px solid rgba(16, 185, 129, 0.3)" : isNitin ? "1px solid rgba(236, 72, 153, 0.3)" : "1px solid rgba(56, 189, 248, 0.3)", 
+                                background: isRejectionDept ? "rgba(245, 158, 11, 0.16)" : isReturnDept ? "rgba(14, 165, 233, 0.16)" : isCrmStaff ? "rgba(99, 102, 241, 0.15)" : isRahul ? "rgba(16, 185, 129, 0.15)" : isNitin ? "rgba(236, 72, 153, 0.15)" : "rgba(56, 189, 248, 0.12)", 
+                                color: isRejectionDept ? "#fbbf24" : isReturnDept ? "#38bdf8" : isCrmStaff ? "#a5b4fc" : isRahul ? "#10b981" : isNitin ? "#ec4899" : "#38bdf8", 
+                                border: isRejectionDept ? "1px solid rgba(245, 158, 11, 0.35)" : isReturnDept ? "1px solid rgba(14, 165, 233, 0.35)" : isCrmStaff ? "1px solid rgba(99, 102, 241, 0.3)" : isRahul ? "1px solid rgba(16, 185, 129, 0.3)" : isNitin ? "1px solid rgba(236, 72, 153, 0.3)" : "1px solid rgba(56, 189, 248, 0.3)", 
                                 fontWeight: 700 
                               }}>
                                 {staff.designation || getRoleLabel(staff.role)}
                               </span>
+                              {isRejectionCategory && (
+                                <span className="badge" style={{ fontSize: "0.64rem", padding: "2px 7px", background: "rgba(245, 158, 11, 0.12)", color: "#fbbf24", border: "1px solid rgba(245, 158, 11, 0.25)", fontWeight: 700 }}>
+                                  🔄 /returns
+                                </span>
+                              )}
                               {(staff.role === "asm" || staff.role === "tsm" || staff.role === "rsm") && (
                                 <span className="badge" style={{ fontSize: "0.65rem", padding: "2px 8px", background: "rgba(56, 189, 248, 0.15)", color: "#38bdf8", border: "1px solid rgba(56, 189, 248, 0.3)", fontWeight: 700 }}>
                                   💼 CRM: {(() => {
@@ -1568,7 +1645,14 @@ export default function SuperAdminDashboard({
                                 </span>
                               )}
                             </div>
-                            <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "2px" }}>{staff.email}</div>
+                            <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "2px" }}>
+                              {staff.email}
+                              {isRejectionCategory && staff.username && staff.username !== staff.email && (
+                                <span style={{ marginLeft: "6px", color: "var(--primary)", fontWeight: 600 }}>
+                                  (Login ID: {staff.username})
+                                </span>
+                              )}
+                            </div>
                             
                             {/* Staff Phone Number Display */}
                             <div style={{ fontSize: "0.78rem", color: staff.phone ? "var(--text-main)" : "var(--text-muted)", marginTop: "3px", display: "inline-flex", alignItems: "center", gap: "6px" }}>
@@ -1699,10 +1783,18 @@ export default function SuperAdminDashboard({
                               Edit Account
                             </button>
                             
-                            {(isPurchaser || isCrmStaff || staff.role === "coordinator" || staff.role === "nitin" || staff.role === "rahul") && (
+                            {(isPurchaser || isCrmStaff || staff.role === "coordinator" || staff.role === "nitin" || staff.role === "rahul" || isRejectionCategory) && (
                               <button 
-                                onClick={() => {
-                                  if (isPurchaser) {
+                                onClick={async () => {
+                                  if (isRejectionCategory) {
+                                    if (window.confirm(`Are you sure you want to remove Return/Rejection account "${staff.name}"?`)) {
+                                      const adminId = currentUser?.id || currentUserId || "u-admin";
+                                      const res = await fetch(`/api/returns/admin/users/${encodeURIComponent(staff.id)}?adminId=${encodeURIComponent(adminId)}`, {
+                                        method: "DELETE"
+                                      });
+                                      if (res.ok) fetchReturnUsers();
+                                    }
+                                  } else if (isPurchaser) {
                                     setSelectedDeactivateUser(staff);
                                   } else {
                                     if (window.confirm(`Are you sure you want to delete / remove account "${staff.name}"?`)) {
@@ -1812,6 +1904,8 @@ export default function SuperAdminDashboard({
                                   else if (r === "asm") setEditDesignationVal("Area Sales Manager (ASM)");
                                   else if (r === "tsm") setEditDesignationVal("Territory Sales Manager (TSM)");
                                   else if (r === "rsm") setEditDesignationVal("Regional Sales Manager (RSM)");
+                                  else if (r === "return_dept") setEditDesignationVal("Return Department");
+                                  else if (r === "rejection_dept") setEditDesignationVal("Rejection Department");
                                 }}
                               >
                                 <option value="crm">💼 CRM (Customer Relationship Management)</option>
@@ -1824,6 +1918,8 @@ export default function SuperAdminDashboard({
                                 <option value="nitin">📦 Packing</option>
                                 <option value="rahul">📊 Accts (Rahul)</option>
                                 <option value="coordinator">🚚 Logistics Coordinator</option>
+                                <option value="return_dept">📥 Return Department (/returns)</option>
+                                <option value="rejection_dept">🏬 Rejection Store / Department (/returns)</option>
                                 <option value="superadmin">⚡ System Admin</option>
                               </select>
                             </div>
@@ -1844,6 +1940,8 @@ export default function SuperAdminDashboard({
                                 <option value="Purchaser">Purchaser</option>
                                 <option value="Accts">Accts</option>
                                 <option value="Packing">Packing</option>
+                                <option value="Return Department">Return Department</option>
+                                <option value="Rejection Department">Rejection Department</option>
                                 <option value="Accounts and Updates">Accounts and Updates</option>
                                 <option value="Accts">Accts</option>
                                 <option value="Warehouse">Warehouse</option>
@@ -1901,7 +1999,7 @@ export default function SuperAdminDashboard({
 
                             <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
                               <button 
-                                onClick={() => {
+                                onClick={async () => {
                                   if (!editNameVal.trim()) return;
                                   const roleVal = editRoleVal || "purchaser";
                                   
@@ -1920,7 +2018,19 @@ export default function SuperAdminDashboard({
                                   if (editPasswordVal.trim()) {
                                     updates.password = editPasswordVal.trim();
                                   }
-                                  onUpdateUserInfo(staff.id, updates);
+                                  if (isRejectionCategory) {
+                                    const adminId = currentUser?.id || currentUserId || "u-admin";
+                                    const res = await fetch(`/api/returns/admin/users/${encodeURIComponent(staff.id)}`, {
+                                      method: "PUT",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ ...updates, adminId })
+                                    });
+                                    if (res.ok) {
+                                      await fetchReturnUsers();
+                                    }
+                                  } else {
+                                    onUpdateUserInfo(staff.id, updates);
+                                  }
                                   setEditSuccessMsg("Account updated!");
                                   setTimeout(() => {
                                     setEditingStaffId(null);
@@ -1957,14 +2067,44 @@ export default function SuperAdminDashboard({
                 {pError && <div className="alert-strip alert-danger" style={{ marginBottom: "14px" }}>{pError}</div>}
                 {pSuccess && <div className="alert-strip alert-success" style={{ marginBottom: "14px" }}>{pSuccess}</div>}
 
-                <form onSubmit={(e) => {
+                <form onSubmit={async (e) => {
                   e.preventDefault();
                   if (!pName.trim()) return;
+                  setPError("");
                   const cleanName = pName.trim().replace(/^((mr\.|mrs\.|miss|ms\.)\s*)+/i, "");
                   const finalPName = pSalutation ? `${pSalutation} ${cleanName}` : cleanName;
                   
                   const des = pDesignation === "Custom" ? customDesignationInput.trim() : pDesignation;
-                  onAddPurchaser(finalPName, pEmail.trim(), pPassword.trim(), des, pRole, pPhone.trim());
+                  if (pRole === "return_dept" || pRole === "rejection_dept") {
+                    const adminId = currentUser?.id || currentUserId || "u-admin";
+                    try {
+                      const res = await fetch("/api/returns/admin/users", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          adminId,
+                          name: finalPName,
+                          email: pEmail.trim(),
+                          password: pPassword.trim(),
+                          department: pRole,
+                          designation: des,
+                          phone: pPhone.trim()
+                        })
+                      });
+                      const data = await res.json();
+                      if (!res.ok || !data.success) {
+                        setPError(data.error || "Failed to create Return & Rejection account.");
+                        return;
+                      }
+                      await fetchReturnUsers();
+                      setStaffFilterTab("rejection");
+                    } catch {
+                      setPError("Failed to reach server while creating Rejection account.");
+                      return;
+                    }
+                  } else {
+                    onAddPurchaser(finalPName, pEmail.trim(), pPassword.trim(), des, pRole, pPhone.trim());
+                  }
                   setPSuccess(`✅ Account for "${finalPName}" created successfully with role ${pRole.toUpperCase()}!`);
                   setPName("");
                   setPEmail("");
@@ -2043,6 +2183,8 @@ export default function SuperAdminDashboard({
                         else if (r === "nitin") setPDesignation("Packing");
                         else if (r === "rahul") setPDesignation("Accts");
                         else if (r === "coordinator") setPDesignation("Logistics");
+                        else if (r === "return_dept") setPDesignation("Return Department");
+                        else if (r === "rejection_dept") setPDesignation("Rejection Department");
                         else if (r === "owner") setPDesignation("Owner");
                       }}
                       style={{ fontWeight: 700, borderColor: pRole === "crm" ? "#6366f1" : "" }}
@@ -2056,6 +2198,8 @@ export default function SuperAdminDashboard({
                       <option value="nitin">📦 Packing (Nitin)</option>
                       <option value="rahul">📊 Accts (Rahul)</option>
                       <option value="coordinator">🚚 Logistics PC</option>
+                      <option value="return_dept">📥 Return Department (/returns)</option>
+                      <option value="rejection_dept">🏬 Rejection Store / Department (/returns)</option>
                       <option value="owner">👑 Owner (Executive Dashboard)</option>
                     </select>
                   </div>
@@ -2115,6 +2259,8 @@ export default function SuperAdminDashboard({
                       <option value="Purchaser">🛒 Purchaser</option>
                       <option value="Accts">📊 Accts</option>
                       <option value="Packing">📦 Packing</option>
+                      <option value="Return Department">📥 Return Department</option>
+                      <option value="Rejection Department">🏬 Rejection Department</option>
                       <option value="Accounts and Updates">💰 Accounts and Updates</option>
                       <option value="Accts">Accts</option>
                       <option value="Warehouse">Warehouse</option>

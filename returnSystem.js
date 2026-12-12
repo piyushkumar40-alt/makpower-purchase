@@ -9,6 +9,30 @@ const RETURN_TOKEN_SECRET =
     .update((process.env.DATABASE_URL || "makpower-local-dev") + "::return-system-v1")
     .digest("hex");
 
+const RETURN_ENC_KEY = crypto.createHash("sha256").update(RETURN_TOKEN_SECRET + "::enc").digest();
+
+function encryptSecret(plain) {
+  if (!plain) return "";
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", RETURN_ENC_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plain), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptSecret(enc) {
+  if (!enc || !String(enc).includes(":")) return "";
+  try {
+    const [ivHex, tagHex, dataHex] = String(enc).split(":");
+    if (!ivHex || !tagHex || !dataHex) return "";
+    const decipher = crypto.createDecipheriv("aes-256-gcm", RETURN_ENC_KEY, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
 function hashPassword(password, salt = null) {
   const actualSalt = salt || crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(String(password), actualSalt, 64).toString("hex");
@@ -54,9 +78,13 @@ export function getDefaultReturnUsers() {
     {
       id: "ret-u-return",
       username: "return_dept",
+      email: "return@makpowerindia.com",
       name: "Return Department",
       department: "return_dept",
+      designation: "Return Department",
+      phone: "",
       passwordHash: hashPassword("Return@2026"),
+      passwordEnc: encryptSecret("Return@2026"),
       status: "active",
       createdAt: now,
       updatedAt: now
@@ -64,9 +92,13 @@ export function getDefaultReturnUsers() {
     {
       id: "ret-u-rejection",
       username: "rejection_dept",
-      name: "Rejection Department / Store",
+      email: "rejection@makpowerindia.com",
+      name: "Rejection Store / Department",
       department: "rejection_dept",
+      designation: "Rejection Department",
+      phone: "",
       passwordHash: hashPassword("Rejection@2026"),
+      passwordEnc: encryptSecret("Rejection@2026"),
       status: "active",
       createdAt: now,
       updatedAt: now
@@ -81,9 +113,14 @@ export function ensureLocalReturnData(data) {
     changed = true;
   } else {
     for (const defUser of getDefaultReturnUsers()) {
-      if (!data.returnUsers.some(u => u.id === defUser.id || u.department === defUser.department)) {
+      const existing = data.returnUsers.find(u => u.id === defUser.id || u.department === defUser.department);
+      if (!existing) {
         data.returnUsers.push(defUser);
         changed = true;
+      } else {
+        if (!existing.email) { existing.email = defUser.email; changed = true; }
+        if (!existing.designation) { existing.designation = defUser.designation; changed = true; }
+        if (!existing.passwordEnc && existing.id === defUser.id) { existing.passwordEnc = defUser.passwordEnc; changed = true; }
       }
     }
   }
@@ -105,13 +142,21 @@ export async function setupReturnSystemPg(pool) {
       CREATE TABLE IF NOT EXISTS return_users (
         "id" TEXT PRIMARY KEY,
         "username" TEXT UNIQUE NOT NULL,
+        "email" TEXT,
         "name" TEXT NOT NULL,
         "department" TEXT NOT NULL,
+        "designation" TEXT,
+        "phone" TEXT,
         "passwordHash" TEXT NOT NULL,
+        "passwordEnc" TEXT,
         "status" TEXT DEFAULT 'active',
         "createdAt" TEXT,
         "updatedAt" TEXT
       );
+      ALTER TABLE return_users ADD COLUMN IF NOT EXISTS "email" TEXT;
+      ALTER TABLE return_users ADD COLUMN IF NOT EXISTS "designation" TEXT;
+      ALTER TABLE return_users ADD COLUMN IF NOT EXISTS "phone" TEXT;
+      ALTER TABLE return_users ADD COLUMN IF NOT EXISTS "passwordEnc" TEXT;
     `);
 
     await pool.query(`
@@ -160,10 +205,13 @@ export async function setupReturnSystemPg(pool) {
     const defaults = getDefaultReturnUsers();
     for (const u of defaults) {
       await pool.query(
-        `INSERT INTO return_users ("id", "username", "name", "department", "passwordHash", "status", "createdAt", "updatedAt")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT ("id") DO NOTHING`,
-        [u.id, u.username, u.name, u.department, u.passwordHash, u.status, u.createdAt, u.updatedAt]
+        `INSERT INTO return_users ("id", "username", "email", "name", "department", "designation", "phone", "passwordHash", "passwordEnc", "status", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ON CONFLICT ("id") DO UPDATE SET
+           "email" = COALESCE(NULLIF(return_users."email", ''), EXCLUDED."email"),
+           "designation" = COALESCE(NULLIF(return_users."designation", ''), EXCLUDED."designation"),
+           "passwordEnc" = COALESCE(NULLIF(return_users."passwordEnc", ''), EXCLUDED."passwordEnc")`,
+        [u.id, u.username, u.email, u.name, u.department, u.designation, u.phone || "", u.passwordHash, u.passwordEnc, u.status, u.createdAt, u.updatedAt]
       );
     }
     console.log("Return & Rejection System tables verified in PostgreSQL.");
@@ -188,19 +236,23 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   }
 
-  async function findUserByUsername(username) {
-    const clean = String(username || "").trim().toLowerCase();
+  async function findUserByLogin(identifier) {
+    const clean = String(identifier || "").trim().toLowerCase();
     if (!clean) return null;
     if (isPg()) {
       const res = await getPool().query(
-        `SELECT * FROM return_users WHERE LOWER(TRIM("username")) = $1 LIMIT 1`,
+        `SELECT * FROM return_users WHERE LOWER(TRIM("username")) = $1 OR LOWER(TRIM(COALESCE("email", ''))) = $1 LIMIT 1`,
         [clean]
       );
       return res.rows[0] || null;
     }
     const data = readLocalJson();
     if (ensureLocalReturnData(data)) writeLocalJson(data);
-    return (data.returnUsers || []).find(u => String(u.username || "").trim().toLowerCase() === clean) || null;
+    return (data.returnUsers || []).find(
+      u =>
+        String(u.username || "").trim().toLowerCase() === clean ||
+        String(u.email || "").trim().toLowerCase() === clean
+    ) || null;
   }
 
   async function findUserById(id) {
@@ -434,11 +486,54 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     });
   });
 
+  function formatAdminReturnUser(u) {
+    return {
+      id: u.id,
+      name: u.name,
+      username: u.username,
+      email: u.email || u.username,
+      role: u.department,
+      department: u.department,
+      designation: u.designation || (u.department === "return_dept" ? "Return Department" : "Rejection Department"),
+      phone: u.phone || "",
+      password: decryptSecret(u.passwordEnc),
+      status: u.status || "active",
+      createdAt: u.createdAt || "",
+      isReturnSystemUser: true
+    };
+  }
+
+  async function requireSuperAdmin(req, res, next) {
+    const adminId = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+    if (!adminId) {
+      return res.status(403).json({ success: false, error: "SuperAdmin verification required." });
+    }
+    try {
+      if (isPg()) {
+        const uRes = await getPool().query(`SELECT "id", "role", "status" FROM users WHERE "id" = $1 LIMIT 1`, [adminId]);
+        const adminRow = uRes.rows[0];
+        if (!adminRow || adminRow.role !== "superadmin" || adminRow.status === "inactive") {
+          return res.status(403).json({ success: false, error: "Only SuperAdmin can manage Return & Rejection accounts." });
+        }
+      } else {
+        const data = readLocalJson();
+        const adminRow = (data.users || []).find(u => u.id === adminId);
+        if (!adminRow || adminRow.role !== "superadmin" || adminRow.status === "inactive") {
+          return res.status(403).json({ success: false, error: "Only SuperAdmin can manage Return & Rejection accounts." });
+        }
+      }
+      next();
+    } catch (err) {
+      console.error("SuperAdmin verify error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to verify SuperAdmin." });
+    }
+  }
+
   // 1. POST /api/returns/auth/login
   router.post("/auth/login", async (req, res) => {
     try {
       const { username, password } = req.body || {};
-      const user = await findUserByUsername(username);
+      const user = await findUserByLogin(username);
       if (!user || !verifyPassword(password, user.passwordHash)) {
         return res.status(401).json({ success: false, error: "Invalid Login ID or Password." });
       }
@@ -483,11 +578,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return res.status(401).json({ success: false, error: "Current password is incorrect." });
       }
       const newHash = hashPassword(newPassword);
+      const newEnc = encryptSecret(newPassword);
       const now = new Date().toISOString();
       if (isPg()) {
         await getPool().query(
-          `UPDATE return_users SET "passwordHash" = $1, "updatedAt" = $2 WHERE "id" = $3`,
-          [newHash, now, user.id]
+          `UPDATE return_users SET "passwordHash" = $1, "passwordEnc" = $2, "updatedAt" = $3 WHERE "id" = $4`,
+          [newHash, newEnc, now, user.id]
         );
       } else {
         const data = readLocalJson();
@@ -495,6 +591,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         const target = data.returnUsers.find(u => u.id === user.id);
         if (target) {
           target.passwordHash = newHash;
+          target.passwordEnc = newEnc;
           target.updatedAt = now;
         }
         writeLocalJson(data);
@@ -973,6 +1070,159 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     } catch (err) {
       console.error("POST /api/returns/batches/:id/take-in error:", err.message);
       res.status(500).json({ success: false, error: "Failed to take in batch." });
+    }
+  });
+
+  // 11. SuperAdmin Management for Isolated Return & Rejection Accounts
+  router.get("/admin/users", requireSuperAdmin, async (req, res) => {
+    try {
+      if (isPg()) {
+        const result = await getPool().query(
+          `SELECT * FROM return_users WHERE COALESCE("status", 'active') <> 'inactive' ORDER BY "createdAt" ASC, "id" ASC`
+        );
+        return res.json({ success: true, users: result.rows.map(formatAdminReturnUser) });
+      }
+      const data = readLocalJson();
+      if (ensureLocalReturnData(data)) writeLocalJson(data);
+      const users = (data.returnUsers || [])
+        .filter(u => u.status !== "inactive")
+        .map(formatAdminReturnUser);
+      res.json({ success: true, users });
+    } catch (err) {
+      console.error("GET /api/returns/admin/users error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to load Return & Rejection staff accounts." });
+    }
+  });
+
+  router.post("/admin/users", requireSuperAdmin, async (req, res) => {
+    try {
+      const { name, email, username, password, department, role, designation, phone } = req.body || {};
+      const cleanName = String(name || "").trim();
+      const cleanEmail = String(email || username || "").trim();
+      const cleanUsername = String(username || email || "").trim();
+      const dept = (department || role) === "rejection_dept" ? "rejection_dept" : "return_dept";
+      if (!cleanName || !cleanEmail || !password) {
+        return res.status(400).json({ success: false, error: "Name, Email/Login ID, and Password are required." });
+      }
+      const existing = (await findUserByLogin(cleanEmail)) || (await findUserByLogin(cleanUsername));
+      if (existing) {
+        return res.status(400).json({ success: false, error: "An account with this Login ID / Email already exists in Return System." });
+      }
+
+      const now = new Date().toISOString();
+      const newUser = {
+        id: `ret-u-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        username: cleanUsername,
+        email: cleanEmail,
+        name: cleanName,
+        department: dept,
+        designation: String(designation || (dept === "return_dept" ? "Return Department" : "Rejection Department")).trim(),
+        phone: String(phone || "").trim(),
+        passwordHash: hashPassword(password),
+        passwordEnc: encryptSecret(password),
+        status: "active",
+        createdAt: now,
+        updatedAt: now
+      };
+
+      if (isPg()) {
+        await getPool().query(
+          `INSERT INTO return_users ("id", "username", "email", "name", "department", "designation", "phone", "passwordHash", "passwordEnc", "status", "createdAt", "updatedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [
+            newUser.id, newUser.username, newUser.email, newUser.name,
+            newUser.department, newUser.designation, newUser.phone,
+            newUser.passwordHash, newUser.passwordEnc, newUser.status,
+            newUser.createdAt, newUser.updatedAt
+          ]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnUsers.push(newUser);
+        writeLocalJson(data);
+      }
+      res.json({ success: true, user: formatAdminReturnUser(newUser) });
+    } catch (err) {
+      console.error("POST /api/returns/admin/users error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to create Return & Rejection account." });
+    }
+  });
+
+  router.put("/admin/users/:id", requireSuperAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { name, email, department, role, designation, phone, password, status } = req.body || {};
+      const existing = await findUserById(id);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: "Return system account not found." });
+      }
+
+      const nextDept = (department || role)
+        ? ((department || role) === "rejection_dept" ? "rejection_dept" : "return_dept")
+        : existing.department;
+      const nextName = name !== undefined ? String(name).trim() : existing.name;
+      const nextEmail = email !== undefined ? String(email).trim() : (existing.email || existing.username);
+      const nextDesignation = designation !== undefined ? String(designation).trim() : existing.designation;
+      const nextPhone = phone !== undefined ? String(phone).trim() : (existing.phone || "");
+      const nextStatus = status !== undefined ? String(status).trim() : (existing.status || "active");
+      const nextHash = password && String(password).trim() ? hashPassword(password) : existing.passwordHash;
+      const nextEnc = password && String(password).trim() ? encryptSecret(password) : existing.passwordEnc;
+      const now = new Date().toISOString();
+
+      let updatedRow = null;
+      if (isPg()) {
+        const upd = await getPool().query(
+          `UPDATE return_users SET
+            "name" = $1, "email" = $2, "department" = $3, "designation" = $4,
+            "phone" = $5, "passwordHash" = $6, "passwordEnc" = $7, "status" = $8, "updatedAt" = $9
+           WHERE "id" = $10 RETURNING *`,
+          [nextName, nextEmail, nextDept, nextDesignation, nextPhone, nextHash, nextEnc, nextStatus, now, id]
+        );
+        updatedRow = upd.rows[0];
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = data.returnUsers.findIndex(u => u.id === id);
+        if (idx !== -1) {
+          data.returnUsers[idx] = {
+            ...data.returnUsers[idx],
+            name: nextName,
+            email: nextEmail,
+            department: nextDept,
+            designation: nextDesignation,
+            phone: nextPhone,
+            passwordHash: nextHash,
+            passwordEnc: nextEnc,
+            status: nextStatus,
+            updatedAt: now
+          };
+          updatedRow = data.returnUsers[idx];
+          writeLocalJson(data);
+        }
+      }
+      res.json({ success: true, user: formatAdminReturnUser(updatedRow) });
+    } catch (err) {
+      console.error("PUT /api/returns/admin/users/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update Return & Rejection account." });
+    }
+  });
+
+  router.delete("/admin/users/:id", requireSuperAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (isPg()) {
+        await getPool().query(`DELETE FROM return_users WHERE "id" = $1`, [id]);
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnUsers = data.returnUsers.filter(u => u.id !== id);
+        writeLocalJson(data);
+      }
+      res.json({ success: true });
+    } catch (err) {
+      console.error("DELETE /api/returns/admin/users/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to remove Return & Rejection account." });
     }
   });
 
