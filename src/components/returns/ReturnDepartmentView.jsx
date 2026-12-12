@@ -21,9 +21,9 @@ function createEmptyHeader() {
     partyName: "",
     replacementNo: "",
     parcelQty: "1",
-    receiveDate: getTodayDateStr(),
-    openDate: getTodayDateStr(),
-    openTime: getCurrentTimeStr()
+    receiveDate: "",
+    openDate: "",
+    openTime: ""
   };
 }
 
@@ -149,9 +149,9 @@ export default function ReturnDepartmentView({
       partyName: batch.partyName || "",
       replacementNo: batch.replacementNo || "",
       parcelQty: String(batch.parcelQty ?? "1"),
-      receiveDate: batch.receiveDate || getTodayDateStr(),
-      openDate: batch.openDate || getTodayDateStr(),
-      openTime: batch.openTime || getCurrentTimeStr()
+      receiveDate: batch.receiveDate || "",
+      openDate: batch.openDate || "",
+      openTime: batch.openTime || ""
     });
     setDraftItems(
       (batch.items || []).map(it => ({
