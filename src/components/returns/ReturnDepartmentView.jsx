@@ -20,7 +20,7 @@ function createEmptyHeader() {
   return {
     partyName: "",
     replacementNo: "",
-    parcelQty: "1",
+    parcelQty: "",
     receiveDate: "",
     openDate: "",
     openTime: ""
@@ -72,9 +72,21 @@ export default function ReturnDepartmentView({
     return (masters?.items || []).map(it => ({
       value: it.name,
       label: it.name,
-      sublabel: it.category ? `Category: ${it.category}` : undefined
+      sublabel: it.category ? `Category: ${it.category}` : "FG Item"
     }));
   }, [masters?.items]);
+
+  const categoryOptions = useMemo(() => {
+    const cats = new Set(masters?.categories || []);
+    for (const it of masters?.items || []) {
+      if (it.category && it.category.toUpperCase() !== "GENERAL") {
+        cats.add(it.category);
+      }
+    }
+    return Array.from(cats)
+      .sort((a, b) => a.localeCompare(b))
+      .map(c => ({ value: c, label: c }));
+  }, [masters?.categories, masters?.items]);
 
   const itemsLookup = useMemo(() => {
     const map = new Map();
@@ -175,19 +187,24 @@ export default function ReturnDepartmentView({
     setItemInput(prev => ({
       ...prev,
       itemName: matched ? matched.name : name,
-      category: matched ? (matched.category || "General") : ""
+      category: matched ? (matched.category || "") : ""
     }));
   };
 
   const handleAddItemRow = () => {
     setFormError("");
     if (!itemInput.itemName) {
-      setFormError("Select an Item Name from the database list.");
+      setFormError("Select an FG Item Name from the database list.");
       return;
     }
     const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
     if (!matched) {
-      setFormError("Selected Item Name must come from the existing database.");
+      setFormError("Selected Item Name must be an FG item from the existing database.");
+      return;
+    }
+    const resolvedCategory = String(itemInput.category || matched.category || "").trim();
+    if (!resolvedCategory) {
+      setFormError("Select a Category for this item.");
       return;
     }
     const qtyNum = Number(itemInput.qty);
@@ -198,7 +215,7 @@ export default function ReturnDepartmentView({
     const newRow = {
       id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       itemName: matched.name,
-      category: matched.category || "General",
+      category: resolvedCategory,
       qty: qtyNum,
       condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
       remarks: String(itemInput.remarks || "").trim()
@@ -240,10 +257,15 @@ export default function ReturnDepartmentView({
     if (itemInput.itemName && Number(itemInput.qty) > 0) {
       const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
       if (matched) {
+        const resolvedCat = String(itemInput.category || matched.category || "").trim();
+        if (!resolvedCat) {
+          setFormError(`Select a Category for "${matched.name}".`);
+          return;
+        }
         itemsToSave.push({
           id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           itemName: matched.name,
-          category: matched.category || "General",
+          category: resolvedCat,
           qty: Number(itemInput.qty),
           condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
           remarks: String(itemInput.remarks || "").trim()
@@ -447,7 +469,7 @@ export default function ReturnDepartmentView({
                 {editingBatchId ? "Edit Draft — Add More Items / Final Submit" : "Receive & Open Return Parcel"}
               </h3>
               <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-                Party Name & Item Name are loaded strictly from existing database ({partyOptions.length} parties, {itemOptions.length} items)
+                Party Name &amp; FG Item Name are loaded strictly from existing database ({partyOptions.length} parties, {itemOptions.length} FG items)
               </span>
             </div>
           </div>
@@ -591,12 +613,12 @@ export default function ReturnDepartmentView({
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
                 <div>
-                  <label className="form-label">Item Name (Existing DB Only) *</label>
+                  <label className="form-label">FG Item Name (Existing DB Only) *</label>
                   <CustomSelect
                     value={itemInput.itemName}
                     onChange={handleSelectItemName}
                     options={itemOptions}
-                    placeholder={itemOptions.length ? "Search & select Item..." : "No items in DB"}
+                    placeholder={itemOptions.length ? "Search & select FG Item..." : "No FG items in DB"}
                     searchable={true}
                     clearable={true}
                     portal={true}
@@ -605,14 +627,16 @@ export default function ReturnDepartmentView({
                 </div>
 
                 <div>
-                  <label className="form-label">Category</label>
-                  <input
-                    type="text"
-                    className="form-control"
+                  <label className="form-label">Category *</label>
+                  <CustomSelect
                     value={itemInput.category}
-                    readOnly
-                    placeholder="Auto from DB"
-                    style={{ opacity: 0.85, cursor: "not-allowed" }}
+                    onChange={val => setItemInput(prev => ({ ...prev, category: val }))}
+                    options={categoryOptions}
+                    placeholder={categoryOptions.length ? "Select Category..." : "No categories in DB"}
+                    searchable={true}
+                    clearable={true}
+                    portal={true}
+                    displayCustomValue={true}
                   />
                 </div>
 

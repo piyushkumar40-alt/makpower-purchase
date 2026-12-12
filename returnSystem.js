@@ -72,6 +72,45 @@ function verifyToken(token) {
   }
 }
 
+function cleanReturnItemCategory(category, itemName = "") {
+  const itemStr = itemName && typeof itemName === "string" ? itemName.trim() : "";
+  const itemLower = itemStr.toLowerCase();
+  if (itemLower.includes("pouch")) return "Pouch Battery";
+  if (!category || typeof category !== "string") return "";
+  let str = category.trim();
+  str = str.replace(/^((ZZ|Z|S)[\s\-_]+)+/gi, "");
+  str = str.replace(/([\s\-_]+(ZZ|Z|S))+$/gi, "");
+  str = str.replace(/\b(ZZ|Z|S)\b[\s\-_]*/gi, " ");
+  str = str.replace(/\s+/g, " ").trim();
+  if (!str) return "";
+  const lower = str.toLowerCase();
+  if (lower === "pouch" || lower.includes("pouch") || lower.includes("pouch battery") || lower.includes("pouch batteries")) {
+    return "Pouch Battery";
+  }
+  if (!lower.includes("pouch") && (lower === "polymer" || lower.includes("polymer") || lower.includes("li-poly") || lower.includes("lithium poly") || lower.includes("poly battery") || lower === "polymers" || lower.startsWith("poly "))) {
+    return "Polymer";
+  }
+  if (lower === "data cable" || lower.includes("data cable") || lower.includes("datacable") || lower.includes("data-cable") || lower.includes("data_cable") || lower === "cables" || lower === "cable" || lower.includes("usb cable") || lower.includes("charging cable") || lower.includes("type-c cable") || lower.includes("braided cable")) {
+    return "Data Cable";
+  }
+  return str;
+}
+
+function isFinishedGoodItem(it) {
+  if (!it) return false;
+  const t = String(it.itemType || it.type || "").trim().toUpperCase();
+  return t === "FG" || t.includes("FG") || t.includes("FINISHED");
+}
+
+function normalizeFgCategoryValue(rawCat, itemName = "") {
+  const cleaned = cleanReturnItemCategory(rawCat || "", itemName);
+  const upper = cleaned.toUpperCase();
+  if (!cleaned || upper === "GENERAL" || upper === "UNSPECIFIED" || upper === "RM" || upper === "RAW") {
+    return "";
+  }
+  return cleaned;
+}
+
 export function getDefaultReturnUsers() {
   const now = new Date().toISOString();
   return [
@@ -379,20 +418,30 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       const pool = getPool();
       const [partiesRes, itemsRes] = await Promise.all([
         pool.query(`SELECT "name", "city", "state" FROM crm_parties WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`),
-        pool.query(`SELECT "id", "name", "category", "unit" FROM items WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`)
+        pool.query(`SELECT "id", "name", "category", "itemType", "unit" FROM items WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`)
       ]);
+      const fgItems = (itemsRes.rows || [])
+        .filter(isFinishedGoodItem)
+        .map(r => {
+          const name = String(r.name).trim();
+          const category = normalizeFgCategoryValue(r.category, name);
+          return {
+            id: String(r.id),
+            name,
+            category,
+            itemType: String(r.itemType || "FG").trim(),
+            unit: r.unit || "Pcs"
+          };
+        });
+      const categories = Array.from(new Set(fgItems.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
       return {
         parties: partiesRes.rows.map(r => ({
           name: String(r.name).trim(),
           city: r.city || "",
           state: r.state || ""
         })),
-        items: itemsRes.rows.map(r => ({
-          id: String(r.id),
-          name: String(r.name).trim(),
-          category: String(r.category || "General").trim() || "General",
-          unit: r.unit || "Pcs"
-        }))
+        items: fgItems,
+        categories
       };
     }
     const data = readLocalJson();
@@ -401,15 +450,20 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       .map(p => ({ name: String(p.name).trim(), city: p.city || "", state: p.state || "" }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const items = (data.items || [])
-      .filter(i => i && i.name && String(i.name).trim())
-      .map(i => ({
-        id: String(i.id),
-        name: String(i.name).trim(),
-        category: String(i.category || "General").trim() || "General",
-        unit: i.unit || "Pcs"
-      }))
+      .filter(i => i && i.name && String(i.name).trim() && isFinishedGoodItem(i))
+      .map(i => {
+        const name = String(i.name).trim();
+        return {
+          id: String(i.id),
+          name,
+          category: normalizeFgCategoryValue(i.category, name),
+          itemType: String(i.itemType || i.type || "FG").trim(),
+          unit: i.unit || "Pcs"
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
-    return { parties, items };
+    const categories = Array.from(new Set(items.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    return { parties, items, categories };
   }
 
   async function validateAndNormalizeBatchPayload(body, requireAtLeastOneItem = false) {
@@ -466,8 +520,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       if (!matchedItem) {
         return {
           error: rawItemName
-            ? `Row ${idx + 1}: Item "${rawItemName}" was not found in the existing database. Select an Item Name from the database list only.`
-            : `Row ${idx + 1}: Item Name is required and must be selected from the existing database.`
+            ? `Row ${idx + 1}: FG Item "${rawItemName}" was not found in the existing database. Select an FG Item Name from the database list only.`
+            : `Row ${idx + 1}: FG Item Name is required and must be selected from the existing database.`
         };
       }
 
@@ -481,7 +535,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return { error: `Row ${idx + 1} (${matchedItem.name}): Item Condition must be Fresh or Damage.` };
       }
 
-      const category = String(row.category || matchedItem.category || "General").trim() || matchedItem.category || "General";
+      const category = String(row.category || matchedItem.category || "").trim() || matchedItem.category || "General";
 
       normalizedItems.push({
         id: row.id && String(row.id).trim() ? String(row.id).trim() : `ret-item-${Date.now()}-${idx}-${crypto.randomBytes(3).toString("hex")}`,

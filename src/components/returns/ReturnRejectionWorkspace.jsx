@@ -8,7 +8,7 @@ export default function ReturnRejectionWorkspace({ currentUser }) {
   const isRejectionOnly = currentUser?.role === "rejection_dept";
 
   const [adminSubView, setAdminSubView] = useState("return_dept"); // "return_dept" | "rejection_dept"
-  const [masters, setMasters] = useState({ parties: [], items: [] });
+  const [masters, setMasters] = useState({ parties: [], items: [], categories: [] });
   const [batches, setBatches] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
@@ -47,7 +47,11 @@ export default function ReturnRejectionWorkspace({ currentUser }) {
       if (!mastersRes.ok || !mastersData?.success) {
         setLoadError(mastersData?.error || "Unable to load Party & Item database lists.");
       } else {
-        setMasters({ parties: mastersData.parties || [], items: mastersData.items || [] });
+        setMasters({
+          parties: mastersData.parties || [],
+          items: mastersData.items || [],
+          categories: mastersData.categories || []
+        });
       }
       if (!batchesRes.ok || !batchesData?.success) {
         setLoadError(batchesData?.error || "Unable to load Return & Rejection records.");
