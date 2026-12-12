@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
@@ -43,6 +43,7 @@ export default function ReturnDepartmentView({
   batches,
   loading,
   pageMode = "home", // "home" (reports) | "create" (separate create/edit page)
+  initialStatusTab = "all",
   initialEditBatchId = null,
   onNavigatePage,
   onRefresh,
@@ -81,11 +82,37 @@ export default function ReturnDepartmentView({
       : []
   );
   const [itemInput, setItemInput] = useState(createEmptyItemDraft);
+  const [selectedRowIds, setSelectedRowIds] = useState([]);
+  const [bulkQtyInput, setBulkQtyInput] = useState("");
+  const [bulkRemarksInput, setBulkRemarksInput] = useState("");
+  const lastSelectedIdxRef = useRef(null);
+  const selectAllCheckboxRef = useRef(null);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
-  const [statusTab, setStatusTab] = useState("all"); // all | draft | finalized | submitted | taken_in | overdue
+  const selectedIdSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
+  const allRowsSelected = draftItems.length > 0 && draftItems.every(r => selectedIdSet.has(r.id));
+  const someRowsSelected = draftItems.some(r => selectedIdSet.has(r.id));
+
+  useEffect(() => {
+    const validIds = new Set(draftItems.map(r => r.id));
+    setSelectedRowIds(prev => {
+      const next = prev.filter(id => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [draftItems]);
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someRowsSelected && !allRowsSelected;
+    }
+  }, [someRowsSelected, allRowsSelected]);
+
+  const [statusTab, setStatusTab] = useState(initialStatusTab); // all | draft | finalized | submitted | taken_in | overdue
+  useEffect(() => {
+    setStatusTab(initialStatusTab);
+  }, [initialStatusTab]);
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedBatchIds, setExpandedBatchIds] = useState({});
   const [confirmSubmitModal, setConfirmSubmitModal] = useState(null); // { mode: 'editor' | 'existing', batch?: object }
@@ -192,7 +219,15 @@ export default function ReturnDepartmentView({
     setEditingBatchId(null);
     setHeader(createEmptyHeader());
     setDraftItems([]);
+    setSelectedRowIds([]);
+    setBulkQtyInput("");
+    setBulkRemarksInput("");
+    lastSelectedIdxRef.current = null;
     setItemInput(createEmptyItemDraft());
+    setSelectedRowIds([]);
+    setBulkQtyInput("");
+    setBulkRemarksInput("");
+    lastSelectedIdxRef.current = null;
     setFormError("");
     setFormSuccess("");
   };
@@ -218,6 +253,10 @@ export default function ReturnDepartmentView({
       }))
     );
     setItemInput(createEmptyItemDraft());
+    setSelectedRowIds([]);
+    setBulkQtyInput("");
+    setBulkRemarksInput("");
+    lastSelectedIdxRef.current = null;
     setFormError("");
     setFormSuccess("");
     if (onNavigatePage) {
@@ -275,12 +314,100 @@ export default function ReturnDepartmentView({
   };
 
   const handleRemoveDraftItem = (index) => {
+    const targetId = draftItems[index]?.id;
     setDraftItems(prev => prev.filter((_, i) => i !== index));
+    if (targetId) {
+      setSelectedRowIds(prev => prev.filter(id => id !== targetId));
+    }
+  };
+
+  const handleToggleSelectAllRows = () => {
+    if (allRowsSelected) {
+      setSelectedRowIds([]);
+    } else {
+      setSelectedRowIds(draftItems.map(r => r.id));
+    }
+    lastSelectedIdxRef.current = null;
+  };
+
+  const handleToggleRowSelection = (idx, rowId, shiftKey = false) => {
+    if (shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
+      const start = Math.min(lastSelectedIdxRef.current, idx);
+      const end = Math.max(lastSelectedIdxRef.current, idx);
+      const rangeIds = draftItems.slice(start, end + 1).map(r => r.id);
+      setSelectedRowIds(prev => Array.from(new Set([...prev, ...rangeIds])));
+    } else {
+      setSelectedRowIds(prev =>
+        prev.includes(rowId) ? prev.filter(id => id !== rowId) : [...prev, rowId]
+      );
+      lastSelectedIdxRef.current = idx;
+    }
+  };
+
+  const handleBulkApplyField = (field, value) => {
+    if (selectedIdSet.size === 0) return;
+    setDraftItems(prev =>
+      prev.map(row => (selectedIdSet.has(row.id) ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const handleBulkRemoveSelected = () => {
+    if (selectedIdSet.size === 0) return;
+    setDraftItems(prev => prev.filter(row => !selectedIdSet.has(row.id)));
+    setSelectedRowIds([]);
+    lastSelectedIdxRef.current = null;
+  };
+
+  const handleFillDownSelected = (fields = ["qty", "condition", "remarks"]) => {
+    if (selectedIdSet.size < 2) return;
+    const firstSelectedRow = draftItems.find(r => selectedIdSet.has(r.id));
+    if (!firstSelectedRow) return;
+    setDraftItems(prev =>
+      prev.map(row => {
+        if (!selectedIdSet.has(row.id)) return row;
+        const next = { ...row };
+        for (const f of fields) {
+          next[f] = firstSelectedRow[f];
+        }
+        return next;
+      })
+    );
+  };
+
+  const handleCellCtrlD = (e, idx, field) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "d") return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const row = draftItems[idx];
+    if (!row) return;
+
+    if (selectedIdSet.size >= 2 && selectedIdSet.has(row.id)) {
+      const sourceRow = draftItems.find(r => selectedIdSet.has(r.id)) || row;
+      setDraftItems(prev =>
+        prev.map(r => (selectedIdSet.has(r.id) ? { ...r, [field]: sourceRow[field] } : r))
+      );
+      return;
+    }
+
+    if (idx > 0) {
+      const aboveVal = draftItems[idx - 1]?.[field];
+      setDraftItems(prev =>
+        prev.map((r, i) => (i === idx ? { ...r, [field]: aboveVal } : r))
+      );
+    }
   };
 
   const validateHeader = () => {
     if (!header.partyName) return "Party Name is required (select from existing database).";
-    if (!String(header.replacementNo || "").trim()) return "Replacement No is required.";
+    const cleanRepNo = String(header.replacementNo || "").trim();
+    if (!cleanRepNo) return "Replacement No is required.";
+    const duplicate = (batches || []).find(
+      b => b.id !== editingBatchId && String(b.replacementNo || "").trim().toLowerCase() === cleanRepNo.toLowerCase()
+    );
+    if (duplicate) {
+      return `Replacement No "${cleanRepNo}" already exists. Replacement No must be unique.`;
+    }
     const pQty = Number(header.parcelQty);
     if (!Number.isFinite(pQty) || pQty <= 0) return "Parcel / Carton Qty must be greater than 0.";
     if (!header.receiveDate) return "Receive Date is required.";
@@ -794,91 +921,293 @@ export default function ReturnDepartmentView({
               </div>
 
               {draftItems.length > 0 && (
-                <div style={{ marginTop: "16px", overflowX: "auto" }}>
-                  <table className="table table-sm align-middle" style={{ marginBottom: 0 }}>
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Item Name</th>
-                        <th>Category</th>
-                        <th style={{ width: "110px" }}>Qty</th>
-                        <th style={{ width: "165px" }}>Condition</th>
-                        <th>Remarks</th>
-                        <th style={{ width: "60px", textAlign: "center" }}>Remove</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {draftItems.map((row, idx) => (
-                        <tr key={row.id || idx}>
-                          <td>{idx + 1}</td>
-                          <td style={{ fontWeight: 600 }}>{row.itemName}</td>
-                          <td>
-                            <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
-                              {row.category || "—"}
-                            </span>
-                          </td>
-                          <td>
+                <div style={{ marginTop: "16px" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      padding: "10px 12px",
+                      marginBottom: "8px",
+                      borderRadius: "10px",
+                      background: selectedRowIds.length > 0 ? "rgba(56, 189, 248, 0.1)" : "rgba(148, 163, 184, 0.08)",
+                      border: selectedRowIds.length > 0 ? "1px solid rgba(56, 189, 248, 0.4)" : "1px solid var(--border-glass)"
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.8rem" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 700, margin: 0 }}>
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={allRowsSelected}
+                          onChange={handleToggleSelectAllRows}
+                          style={{ width: "15px", height: "15px", cursor: "pointer" }}
+                        />
+                        <span>
+                          {selectedRowIds.length > 0
+                            ? `${selectedRowIds.length} of ${draftItems.length} selected`
+                            : "Select Multiple Rows"}
+                        </span>
+                      </label>
+                      {selectedRowIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => setSelectedRowIds([])}
+                          style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                      <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
+                        Tip: Use <strong>Ctrl + D</strong> in Qty, Condition, or Remarks to fill down
+                      </span>
+                    </div>
+
+                    {selectedRowIds.length > 0 && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            className="form-control form-control-sm"
+                            placeholder="Bulk Qty"
+                            value={bulkQtyInput}
+                            onChange={e => setBulkQtyInput(e.target.value)}
+                            style={{ width: "86px" }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => {
+                              const n = Number(bulkQtyInput);
+                              if (Number.isFinite(n) && n > 0) {
+                                handleBulkApplyField("qty", n);
+                                setBulkQtyInput("");
+                              }
+                            }}
+                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          >
+                            Apply Qty
+                          </button>
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => handleBulkApplyField("condition", "Fresh")}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              background: "rgba(16, 185, 129, 0.16)",
+                              border: "1px solid #10b981",
+                              color: "#10b981"
+                            }}
+                          >
+                            Set Fresh
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => handleBulkApplyField("condition", "Damage")}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              background: "rgba(239, 68, 68, 0.16)",
+                              border: "1px solid #ef4444",
+                              color: "#ef4444"
+                            }}
+                          >
+                            Set Damage
+                          </button>
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <input
+                            type="text"
+                            className="form-control form-control-sm"
+                            placeholder="Bulk Remarks"
+                            value={bulkRemarksInput}
+                            onChange={e => setBulkRemarksInput(e.target.value)}
+                            style={{ width: "130px" }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => {
+                              handleBulkApplyField("remarks", bulkRemarksInput.trim());
+                              setBulkRemarksInput("");
+                            }}
+                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          >
+                            Apply Remarks
+                          </button>
+                        </div>
+
+                        {selectedRowIds.length >= 2 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => handleFillDownSelected(["qty", "condition", "remarks"])}
+                            title="Copy Qty, Condition, and Remarks from first selected row down to all selected rows (Ctrl+D)"
+                            style={{ padding: "4px 10px", fontSize: "0.75rem", fontWeight: 700 }}
+                          >
+                            Fill Down (Ctrl+D)
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={handleBulkRemoveSelected}
+                          title="Remove selected rows"
+                          style={{ color: "#ef4444", padding: "4px 8px", fontSize: "0.75rem" }}
+                        >
+                          <Trash2 size={13} /> Delete ({selectedRowIds.length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    style={{ overflowX: "auto" }}
+                    onKeyDown={e => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedRowIds.length >= 2) {
+                        e.preventDefault();
+                        handleFillDownSelected(["qty", "condition", "remarks"]);
+                      }
+                    }}
+                  >
+                    <table className="table table-sm align-middle" style={{ marginBottom: 0 }}>
+                      <thead>
+                        <tr>
+                          <th style={{ width: "38px", textAlign: "center" }}>
                             <input
-                              type="number"
-                              min="0.01"
-                              step="any"
-                              className="form-control form-control-sm"
-                              value={row.qty}
-                              onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
+                              type="checkbox"
+                              checked={allRowsSelected}
+                              onChange={handleToggleSelectAllRows}
+                              title="Select / Deselect All"
+                              style={{ width: "15px", height: "15px", cursor: "pointer" }}
                             />
-                          </td>
-                          <td>
-                            <div style={{ display: "flex", gap: "4px" }}>
-                              {["Fresh", "Damage"].map(cond => (
-                                <button
-                                  key={cond}
-                                  type="button"
-                                  onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
-                                  className="btn btn-sm"
-                                  style={{
-                                    padding: "3px 8px",
-                                    fontSize: "0.75rem",
-                                    fontWeight: 700,
-                                    background: row.condition === cond
-                                      ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
-                                      : "transparent",
-                                    border: row.condition === cond
-                                      ? (cond === "Fresh" ? "1px solid #10b981" : "1px solid #ef4444")
-                                      : "1px solid var(--border-glass)",
-                                    color: row.condition === cond
-                                      ? (cond === "Fresh" ? "#10b981" : "#ef4444")
-                                      : "var(--text-muted)"
-                                  }}
-                                >
-                                  {cond}
-                                </button>
-                              ))}
-                            </div>
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="form-control form-control-sm"
-                              value={row.remarks || ""}
-                              placeholder="Remarks"
-                              onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
-                            />
-                          </td>
-                          <td style={{ textAlign: "center" }}>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-secondary"
-                              onClick={() => handleRemoveDraftItem(idx)}
-                              title="Remove item"
-                              style={{ color: "#ef4444", padding: "4px 8px" }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </td>
+                          </th>
+                          <th>#</th>
+                          <th>Item Name</th>
+                          <th>Category</th>
+                          <th style={{ width: "110px" }}>Qty</th>
+                          <th style={{ width: "165px" }}>Condition</th>
+                          <th>Remarks</th>
+                          <th style={{ width: "60px", textAlign: "center" }}>Remove</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {draftItems.map((row, idx) => {
+                          const isSelected = selectedIdSet.has(row.id);
+                          return (
+                            <tr
+                              key={row.id || idx}
+                              style={isSelected ? { backgroundColor: "rgba(56, 189, 248, 0.08)" } : undefined}
+                            >
+                              <td style={{ textAlign: "center" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={e => handleToggleRowSelection(idx, row.id, e.nativeEvent?.shiftKey)}
+                                  onClick={e => {
+                                    if (e.shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
+                                      e.preventDefault();
+                                      handleToggleRowSelection(idx, row.id, true);
+                                    }
+                                  }}
+                                  title="Select row (Shift+Click for range)"
+                                  style={{ width: "15px", height: "15px", cursor: "pointer" }}
+                                />
+                              </td>
+                              <td>{idx + 1}</td>
+                              <td style={{ fontWeight: 600 }}>{row.itemName}</td>
+                              <td>
+                                <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
+                                  {row.category || "—"}
+                                </span>
+                              </td>
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  className="form-control form-control-sm"
+                                  value={row.qty}
+                                  onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
+                                  title="Press Ctrl+D to fill Qty down"
+                                />
+                              </td>
+                              <td>
+                                <div
+                                  style={{ display: "flex", gap: "4px" }}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
+                                  title="Press Ctrl+D to fill Condition down"
+                                >
+                                  {["Fresh", "Damage"].map(cond => (
+                                    <button
+                                      key={cond}
+                                      type="button"
+                                      onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
+                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
+                                      className="btn btn-sm"
+                                      style={{
+                                        padding: "3px 8px",
+                                        fontSize: "0.75rem",
+                                        fontWeight: 700,
+                                        background: row.condition === cond
+                                          ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
+                                          : "transparent",
+                                        border: row.condition === cond
+                                          ? (cond === "Fresh" ? "1px solid #10b981" : "1px solid #ef4444")
+                                          : "1px solid var(--border-glass)",
+                                        color: row.condition === cond
+                                          ? (cond === "Fresh" ? "#10b981" : "#ef4444")
+                                          : "var(--text-muted)"
+                                      }}
+                                    >
+                                      {cond}
+                                    </button>
+                                  ))}
+                                </div>
+                              </td>
+                              <td>
+                                <input
+                                  type="text"
+                                  className="form-control form-control-sm"
+                                  value={row.remarks || ""}
+                                  placeholder="Remarks"
+                                  onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "remarks")}
+                                  title="Press Ctrl+D to fill Remarks down"
+                                />
+                              </td>
+                              <td style={{ textAlign: "center" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  onClick={() => handleRemoveDraftItem(idx)}
+                                  title="Remove item"
+                                  style={{ color: "#ef4444", padding: "4px 8px" }}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 
@@ -1124,7 +1453,7 @@ export default function ReturnDepartmentView({
                   <th>Items / Qty</th>
                   <th>Status</th>
                   <th>Pendency (5-Day SLA)</th>
-                  <th style={{ textAlign: "right", whiteSpace: "nowrap", width: "1%" }}>Actions</th>
+                  <th style={{ textAlign: "center", whiteSpace: "nowrap", width: "1%" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>

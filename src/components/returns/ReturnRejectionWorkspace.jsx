@@ -6,6 +6,7 @@ import RejectionDepartmentView from "./RejectionDepartmentView";
 export default function ReturnRejectionWorkspace({
   currentUser,
   pageMode = "home",
+  initialStatusTab = "all",
   editBatchId = null,
   onNavigatePage
 }) {
@@ -301,6 +302,7 @@ export default function ReturnRejectionWorkspace({
           batches={batches}
           loading={loadingData}
           pageMode={effectivePageMode}
+          initialStatusTab={initialStatusTab}
           initialEditBatchId={effectiveEditBatchId}
           onNavigatePage={handleNavigateReturnPage}
           onRefresh={() => loadSystemData(false)}

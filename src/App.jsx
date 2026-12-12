@@ -627,7 +627,10 @@ export default function App() {
         const u = JSON.parse(savedUser);
         const r = (u.role || "").toLowerCase();
         const d = (u.designation || "").toLowerCase();
-        if (r === "return_dept" || r === "rejection_dept" || u.isReturnSystemUser) return "returns";
+        if (r === "return_dept" || r === "rejection_dept" || u.isReturnSystemUser) {
+          if (savedView === "returns-new" || savedView === "returns-drafts" || savedView === "returns") return savedView;
+          return "returns";
+        }
         if (r === "superadmin") return "admin";
         if (r === "crm" || r === "asm" || r === "tsm" || r === "rsm") return "crm";
         if (r === "owner") return "owner";
@@ -4422,16 +4425,28 @@ const cancelRequests = async (requestIds, reason = "") => {
                   {currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}
                 </button>
                 {currentUser.role !== "rejection_dept" && (
-                  <button
-                    onClick={() => {
-                      setReturnEditBatchId(null);
-                      setActiveView("returns-new");
-                    }}
-                    className={`nav-tab-item ${activeView === "returns-new" ? "active" : ""}`}
-                    style={{ color: "#38bdf8", fontWeight: 700 }}
-                  >
-                    + Create New
-                  </button>
+                  <>
+                    <button
+                      onClick={() => {
+                        setReturnEditBatchId(null);
+                        setActiveView("returns-new");
+                      }}
+                      className={`nav-tab-item ${activeView === "returns-new" ? "active" : ""}`}
+                      style={{ color: "#38bdf8", fontWeight: 700 }}
+                    >
+                      Create New
+                    </button>
+                    <button
+                      onClick={() => {
+                        setReturnEditBatchId(null);
+                        setActiveView("returns-drafts");
+                      }}
+                      className={`nav-tab-item ${activeView === "returns-drafts" ? "active" : ""}`}
+                      style={{ color: "#fbbf24", fontWeight: 700 }}
+                    >
+                      Drafts
+                    </button>
+                  </>
                 )}
               </>
             )}
@@ -5022,12 +5037,20 @@ const cancelRequests = async (requestIds, reason = "") => {
                     <RefreshCw size={18} /> <span>{currentUser.role === "rejection_dept" ? "Rejection Store" : "Return Department"}</span>
                   </button>
                   {currentUser.role !== "rejection_dept" && (
-                    <button
-                      onClick={() => { setReturnEditBatchId(null); setActiveView("returns-new"); setMobileMenuOpen(false); }}
-                      className={`mobile-nav-item ${activeView === "returns-new" ? "active" : ""}`}
-                    >
-                      <Package size={18} /> <span>+ Create New</span>
-                    </button>
+                    <>
+                      <button
+                        onClick={() => { setReturnEditBatchId(null); setActiveView("returns-new"); setMobileMenuOpen(false); }}
+                        className={`mobile-nav-item ${activeView === "returns-new" ? "active" : ""}`}
+                      >
+                        <Package size={18} /> <span>Create New</span>
+                      </button>
+                      <button
+                        onClick={() => { setReturnEditBatchId(null); setActiveView("returns-drafts"); setMobileMenuOpen(false); }}
+                        className={`mobile-nav-item ${activeView === "returns-drafts" ? "active" : ""}`}
+                      >
+                        <FileText size={18} /> <span>Drafts</span>
+                      </button>
+                    </>
                   )}
                 </>
               )}
@@ -5476,21 +5499,24 @@ const cancelRequests = async (requestIds, reason = "") => {
           />
         )}
 
-        {(activeView === "returns" || activeView === "returns-new") && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
+        {(activeView === "returns" || activeView === "returns-new" || activeView === "returns-drafts") && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
           <div style={{ flex: 1, padding: "24px", maxWidth: "1400px", margin: "0 auto", width: "100%" }}>
             <ReturnRejectionWorkspace
               currentUser={currentUser}
               pageMode={activeView === "returns-new" ? "create" : "home"}
+              initialStatusTab={activeView === "returns-drafts" ? "draft" : "all"}
               editBatchId={returnEditBatchId}
               onNavigatePage={(mode, draftId = null) => {
                 setReturnEditBatchId(draftId);
-                setActiveView(mode === "create" ? "returns-new" : "returns");
+                if (mode === "create") setActiveView("returns-new");
+                else if (mode === "drafts") setActiveView("returns-drafts");
+                else setActiveView("returns");
               }}
             />
           </div>
         )}
 
-        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns", "returns-new"].includes(activeView))) && (
+        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns", "returns-new", "returns-drafts"].includes(activeView))) && (
           <PurchaserDashboard 
             onRefreshData={handleRefreshAllData}
             isRefreshingData={isRefreshingData}

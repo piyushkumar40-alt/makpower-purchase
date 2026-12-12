@@ -72,6 +72,29 @@ function verifyToken(token) {
   }
 }
 
+function getIstDateTimeParts(dateInput = new Date()) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
+  const validDate = Number.isNaN(d.getTime()) ? new Date() : d;
+  const date = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(validDate);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(validDate);
+  return {
+    date,
+    time,
+    iso: validDate.toISOString()
+  };
+}
+
 function cleanReturnItemCategory(category, itemName = "") {
   const itemStr = itemName && typeof itemName === "string" ? itemName.trim() : "";
   const itemLower = itemStr.toLowerCase();
@@ -170,6 +193,30 @@ export function ensureLocalReturnData(data) {
   if (!Array.isArray(data.returnBatches)) {
     data.returnBatches = [];
     changed = true;
+  } else {
+    let maxSerial = data.returnBatches.reduce((m, b) => Math.max(m, Number(b.serialNo) || 0), 0);
+    for (const b of data.returnBatches) {
+      if (!b.serialNo || !Number.isFinite(Number(b.serialNo))) {
+        maxSerial += 1;
+        b.serialNo = maxSerial;
+        changed = true;
+      }
+      const expectedRef = String(b.serialNo).padStart(2, "0");
+      if (b.backendRefNo !== expectedRef) {
+        b.backendRefNo = expectedRef;
+        changed = true;
+      }
+      if (!b.generatedDate || !b.generatedTime) {
+        const gen = getIstDateTimeParts(b.createdAt || Date.now());
+        if (!b.generatedDate) { b.generatedDate = gen.date; changed = true; }
+        if (!b.generatedTime) { b.generatedTime = gen.time; changed = true; }
+      }
+      if (b.updatedAt && b.createdAt && b.updatedAt !== b.createdAt && (!b.editDate || !b.editTime)) {
+        const ed = getIstDateTimeParts(b.updatedAt);
+        if (!b.editDate) { b.editDate = ed.date; changed = true; }
+        if (!b.editTime) { b.editTime = ed.time; changed = true; }
+      }
+    }
   }
   if (!Array.isArray(data.returnBatchItems)) {
     data.returnBatchItems = [];
@@ -205,6 +252,8 @@ export async function setupReturnSystemPg(pool) {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS return_batches (
         "id" TEXT PRIMARY KEY,
+        "serialNo" SERIAL,
+        "backendRefNo" TEXT,
         "partyName" TEXT NOT NULL,
         "replacementNo" TEXT NOT NULL,
         "parcelQty" NUMERIC NOT NULL DEFAULT 1,
@@ -215,7 +264,14 @@ export async function setupReturnSystemPg(pool) {
         "createdById" TEXT,
         "createdByName" TEXT,
         "createdAt" TEXT,
+        "generatedDate" TEXT,
+        "generatedTime" TEXT,
         "updatedAt" TEXT,
+        "editDate" TEXT,
+        "editTime" TEXT,
+        "editedAt" TEXT,
+        "editedById" TEXT,
+        "editedByName" TEXT,
         "submittedAt" TEXT,
         "submittedById" TEXT,
         "submittedByName" TEXT,
@@ -224,6 +280,15 @@ export async function setupReturnSystemPg(pool) {
         "takenInByName" TEXT,
         "storeRemarks" TEXT
       );
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "serialNo" SERIAL;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "backendRefNo" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "generatedDate" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "generatedTime" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editDate" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editTime" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedAt" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedById" TEXT;
+      ALTER TABLE return_batches ADD COLUMN IF NOT EXISTS "editedByName" TEXT;
     `);
 
     await pool.query(`
@@ -243,7 +308,27 @@ export async function setupReturnSystemPg(pool) {
     `);
 
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_return_batches_status ON return_batches("status");`);
+    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_return_batches_serial_no ON return_batches("serialNo");`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_return_batch_items_batch_id ON return_batch_items("batchId");`);
+
+    await pool.query(`
+      UPDATE return_batches
+      SET "backendRefNo" = LPAD("serialNo"::text, 2, '0')
+      WHERE "serialNo" IS NOT NULL AND ("backendRefNo" IS NULL OR "backendRefNo" = '');
+    `);
+    await pool.query(`
+      UPDATE return_batches
+      SET
+        "generatedDate" = COALESCE(NULLIF("generatedDate", ''), TO_CHAR(COALESCE(NULLIF("createdAt", '')::timestamptz, NOW()) AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')),
+        "generatedTime" = COALESCE(NULLIF("generatedTime", ''), TO_CHAR(COALESCE(NULLIF("createdAt", '')::timestamptz, NOW()) AT TIME ZONE 'Asia/Kolkata', 'HH24:MI:SS'))
+      WHERE "generatedDate" IS NULL OR "generatedDate" = '' OR "generatedTime" IS NULL OR "generatedTime" = '';
+    `).catch(() => {});
+
+    try {
+      await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_return_batches_replacement_no_unique ON return_batches (LOWER(TRIM("replacementNo")));`);
+    } catch (uniqErr) {
+      console.warn("Return System unique replacementNo index skipped (existing duplicates):", uniqErr.message);
+    }
 
     const defaults = getDefaultReturnUsers();
     for (const u of defaults) {
@@ -569,6 +654,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
   }
 
   function formatBatchWithItems(batch, itemsList) {
+    const { serialNo: _hiddenSerialNo, backendRefNo: _hiddenBackendRefNo, ...safeBatch } = batch || {};
     const items = (itemsList || []).map(it => ({
       ...it,
       qty: Number(it.qty) || 0
@@ -576,8 +662,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const freshQty = items.filter(i => i.condition === "Fresh").reduce((acc, i) => acc + i.qty, 0);
     const damageQty = items.filter(i => i.condition === "Damage").reduce((acc, i) => acc + i.qty, 0);
     return {
-      ...batch,
-      parcelQty: Number(batch.parcelQty) || 0,
+      ...safeBatch,
+      parcelQty: Number(safeBatch.parcelQty) || 0,
       items,
       totalItemsCount: items.length,
       totalQty: freshQty + damageQty,
@@ -855,9 +941,10 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       }
 
       const { partyName, replacementNo, parcelQty, receiveDate, openDate, openTime, items } = validation.value;
-      const now = new Date().toISOString();
+      const ist = getIstDateTimeParts();
+      const now = ist.iso;
       const batchId = `ret-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
-      const newBatch = {
+      let newBatch = {
         id: batchId,
         partyName,
         replacementNo,
@@ -869,7 +956,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         createdById: req.returnUser.id,
         createdByName: req.returnUser.name,
         createdAt: now,
+        generatedDate: ist.date,
+        generatedTime: ist.time,
         updatedAt: now,
+        editDate: "",
+        editTime: "",
+        editedAt: "",
+        editedById: "",
+        editedByName: "",
         submittedAt: isFinalSubmit ? now : "",
         submittedById: isFinalSubmit ? req.returnUser.id : "",
         submittedByName: isFinalSubmit ? req.returnUser.name : "",
@@ -892,21 +986,43 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         const client = await getPool().connect();
         try {
           await client.query("BEGIN");
-          await client.query(
+          const dupCheck = await client.query(
+            `SELECT "id" FROM return_batches WHERE LOWER(TRIM("replacementNo")) = LOWER(TRIM($1)) LIMIT 1`,
+            [replacementNo]
+          );
+          if (dupCheck.rows.length > 0) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+              success: false,
+              error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+            });
+          }
+
+          const insRes = await client.query(
             `INSERT INTO return_batches (
               "id", "partyName", "replacementNo", "parcelQty", "receiveDate", "openDate", "openTime",
-              "status", "createdById", "createdByName", "createdAt", "updatedAt",
+              "status", "createdById", "createdByName", "createdAt", "generatedDate", "generatedTime",
+              "updatedAt", "editDate", "editTime", "editedAt", "editedById", "editedByName",
               "submittedAt", "submittedById", "submittedByName",
               "takenInAt", "takenInById", "takenInByName", "storeRemarks"
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+            RETURNING *`,
             [
               newBatch.id, newBatch.partyName, newBatch.replacementNo, newBatch.parcelQty,
               newBatch.receiveDate, newBatch.openDate, newBatch.openTime, newBatch.status,
-              newBatch.createdById, newBatch.createdByName, newBatch.createdAt, newBatch.updatedAt,
+              newBatch.createdById, newBatch.createdByName, newBatch.createdAt, newBatch.generatedDate, newBatch.generatedTime,
+              newBatch.updatedAt, newBatch.editDate, newBatch.editTime, newBatch.editedAt, newBatch.editedById, newBatch.editedByName,
               newBatch.submittedAt, newBatch.submittedById, newBatch.submittedByName,
               newBatch.takenInAt, newBatch.takenInById, newBatch.takenInByName, newBatch.storeRemarks
             ]
           );
+          const inserted = insRes.rows[0];
+          const refRes = await client.query(
+            `UPDATE return_batches SET "backendRefNo" = LPAD("serialNo"::text, 2, '0') WHERE "id" = $1 RETURNING *`,
+            [batchId]
+          );
+          newBatch = refRes.rows[0] || inserted;
+
           for (const row of itemRows) {
             await client.query(
               `INSERT INTO return_batch_items (
@@ -922,6 +1038,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           await client.query("COMMIT");
         } catch (txErr) {
           await client.query("ROLLBACK").catch(() => {});
+          if (txErr?.code === "23505") {
+            return res.status(400).json({
+              success: false,
+              error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+            });
+          }
           throw txErr;
         } finally {
           client.release();
@@ -929,6 +1051,21 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       } else {
         const data = readLocalJson();
         ensureLocalReturnData(data);
+        const dupLocal = (data.returnBatches || []).some(
+          b => String(b.replacementNo || "").trim().toLowerCase() === replacementNo.toLowerCase()
+        );
+        if (dupLocal) {
+          return res.status(400).json({
+            success: false,
+            error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+          });
+        }
+        const nextSerialNo = data.returnBatches.reduce((m, b) => Math.max(m, Number(b.serialNo) || 0), 0) + 1;
+        newBatch = {
+          ...newBatch,
+          serialNo: nextSerialNo,
+          backendRefNo: String(nextSerialNo).padStart(2, "0")
+        };
         data.returnBatches.push(newBatch);
         data.returnBatchItems.push(...itemRows);
         writeLocalJson(data);
@@ -952,7 +1089,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return res.status(400).json({ success: false, error: validation.error });
       }
       const { partyName, replacementNo, parcelQty, receiveDate, openDate, openTime, items } = validation.value;
-      const now = new Date().toISOString();
+      const ist = getIstDateTimeParts();
+      const now = ist.iso;
 
       let updatedBatch = null;
       let itemRows = [];
@@ -970,6 +1108,18 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           if (existing.status !== "draft") {
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+          }
+
+          const dupCheck = await client.query(
+            `SELECT "id" FROM return_batches WHERE LOWER(TRIM("replacementNo")) = LOWER(TRIM($1)) AND "id" <> $2 LIMIT 1`,
+            [replacementNo, id]
+          );
+          if (dupCheck.rows.length > 0) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+              success: false,
+              error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+            });
           }
 
           const existingItemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
@@ -997,11 +1147,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
               "partyName" = $1, "replacementNo" = $2, "parcelQty" = $3,
               "receiveDate" = $4, "openDate" = $5, "openTime" = $6,
               "status" = $7, "updatedAt" = $8,
-              "submittedAt" = $9, "submittedById" = $10, "submittedByName" = $11
-             WHERE "id" = $12 RETURNING *`,
+              "editDate" = $9, "editTime" = $10, "editedAt" = $11, "editedById" = $12, "editedByName" = $13,
+              "submittedAt" = $14, "submittedById" = $15, "submittedByName" = $16
+             WHERE "id" = $17 RETURNING *`,
             [
               partyName, replacementNo, parcelQty, receiveDate, openDate, openTime,
-              nextStatus, now, submittedAt, submittedById, submittedByName, id
+              nextStatus, now,
+              ist.date, ist.time, now, req.returnUser.id, req.returnUser.name,
+              submittedAt, submittedById, submittedByName, id
             ]
           );
           updatedBatch = updRes.rows[0];
@@ -1022,6 +1175,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           await client.query("COMMIT");
         } catch (txErr) {
           await client.query("ROLLBACK").catch(() => {});
+          if (txErr?.code === "23505") {
+            return res.status(400).json({
+              success: false,
+              error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+            });
+          }
           throw txErr;
         } finally {
           client.release();
@@ -1035,6 +1194,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         }
         if (data.returnBatches[idx].status !== "draft") {
           return res.status(400).json({ success: false, error: "This entry is already Final Submitted and cannot be edited." });
+        }
+        const dupLocal = (data.returnBatches || []).some(
+          b => b.id !== id && String(b.replacementNo || "").trim().toLowerCase() === replacementNo.toLowerCase()
+        );
+        if (dupLocal) {
+          return res.status(400).json({
+            success: false,
+            error: `Replacement No "${replacementNo}" already exists. Replacement No must be unique.`
+          });
         }
         const oldItemsMap = new Map(
           data.returnBatchItems.filter(it => it.batchId === id).map(it => [it.id, it])
@@ -1060,6 +1228,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           openTime,
           status: isFinalSubmit ? "submitted" : "draft",
           updatedAt: now,
+          editDate: ist.date,
+          editTime: ist.time,
+          editedAt: now,
+          editedById: req.returnUser.id,
+          editedByName: req.returnUser.name,
           submittedAt: isFinalSubmit ? now : (data.returnBatches[idx].submittedAt || ""),
           submittedById: isFinalSubmit ? req.returnUser.id : (data.returnBatches[idx].submittedById || ""),
           submittedByName: isFinalSubmit ? req.returnUser.name : (data.returnBatches[idx].submittedByName || "")
@@ -1082,7 +1255,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
   router.post("/batches/:id/submit", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
     try {
       const { id } = req.params;
-      const now = new Date().toISOString();
+      const ist = getIstDateTimeParts();
+      const now = ist.iso;
       let updatedBatch = null;
       let itemRows = [];
 
@@ -1106,8 +1280,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
           }
           const updRes = await client.query(
-            `UPDATE return_batches SET "status" = 'submitted', "updatedAt" = $1, "submittedAt" = $1, "submittedById" = $2, "submittedByName" = $3 WHERE "id" = $4 RETURNING *`,
-            [now, req.returnUser.id, req.returnUser.name, id]
+            `UPDATE return_batches SET
+              "status" = 'submitted', "updatedAt" = $1,
+              "editDate" = $2, "editTime" = $3, "editedAt" = $4, "editedById" = $5, "editedByName" = $6,
+              "submittedAt" = $1, "submittedById" = $5, "submittedByName" = $6
+             WHERE "id" = $7 RETURNING *`,
+            [now, ist.date, ist.time, now, req.returnUser.id, req.returnUser.name, id]
           );
           updatedBatch = updRes.rows[0];
           itemRows = itemsRes.rows;
@@ -1134,6 +1312,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           ...data.returnBatches[idx],
           status: "submitted",
           updatedAt: now,
+          editDate: ist.date,
+          editTime: ist.time,
+          editedAt: now,
+          editedById: req.returnUser.id,
+          editedByName: req.returnUser.name,
           submittedAt: now,
           submittedById: req.returnUser.id,
           submittedByName: req.returnUser.name

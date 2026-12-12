@@ -370,7 +370,7 @@ export default function RejectionDepartmentView({
                   <th>Items / Total Qty</th>
                   <th>Fresh / Damage</th>
                   <th>{activeTab === "pending" ? "Final Submitted At" : "Taken In At"}</th>
-                  <th style={{ textAlign: "right", whiteSpace: "nowrap", width: "1%" }}>Action</th>
+                  <th style={{ textAlign: "center", whiteSpace: "nowrap", width: "1%" }}>Action</th>
                 </tr>
               </thead>
               <tbody>
