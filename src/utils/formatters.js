@@ -1507,6 +1507,36 @@ export const formatExactNumber = (value, maxDecimals = 10) => {
   return cleaned.toLocaleString("en-US", { maximumFractionDigits: maxDecimals });
 };
 
+/**
+ * Validates that a purchaseUpdated = "Yes" record carries real human punch audit fields
+ * (timestamp, user name, and user ID). Legacy/auto-marked rows return false.
+ */
+export const hasValidPurchasePunchAudit = (r) => {
+  if (!r || String(r.purchaseUpdated || "").trim() !== "Yes") return false;
+  const at = String(r.purchaseUpdatedAt || "").trim();
+  const by = String(r.purchaseUpdatedBy || "").trim();
+  const byId = String(r.purchaseUpdatedById || "").trim();
+  if (!at || !by || !byId) return false;
+  if (by.toLowerCase().includes("pre-audit")) return false;
+  return true;
+};
+
+/**
+ * Forces unverified purchaseUpdated = "Yes" records back to "No" with empty punch fields
+ * so stale caches or non-punch actions can never auto-mark an order in the ledger.
+ */
+export const sanitizePurchasePunchFields = (r) => {
+  if (!r || typeof r !== "object") return r;
+  if (hasValidPurchasePunchAudit(r)) return r;
+  return {
+    ...r,
+    purchaseUpdated: "No",
+    purchaseUpdatedAt: "",
+    purchaseUpdatedBy: "",
+    purchaseUpdatedById: ""
+  };
+};
+
 
 
 

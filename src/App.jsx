@@ -26,7 +26,7 @@ import {
   TRACKABLE_MODULES 
 } from "./utils/userIntentionTracker";
 import { isDateInBetween } from "./components/DateRangeFilter";
-import { cleanCategoryName, isRequestForUser, getOfficialPurchasersList, reconcileRequestsWithCargos, isCargoMatch, resolveItemVendor } from "./utils/formatters";
+import { cleanCategoryName, isRequestForUser, getOfficialPurchasersList, reconcileRequestsWithCargos, isCargoMatch, resolveItemVendor, sanitizePurchasePunchFields } from "./utils/formatters";
 import { useLoading } from "./context/LoadingContext";
 import { useSaveStatus } from "./context/SaveStatusContext";
 import { closeTopModal, executeTopBackHandler } from "./utils/useModalEscape";
@@ -183,10 +183,11 @@ export default function App() {
   };
   const normalizeLiviRequests = (rawList) => {
     return (rawList || []).map(r => {
-      if (String(r.cargoId || "").includes("1792575495632") || r.vendorId === "vend-livi") {
-        return { ...r, vendorId: (r.vendorId && r.vendorId !== "v-lily") ? r.vendorId : "vend-livi", vendorName: "Livi" };
+      const sanitized = sanitizePurchasePunchFields(r);
+      if (String(sanitized.cargoId || "").includes("1792575495632") || sanitized.vendorId === "vend-livi") {
+        return { ...sanitized, vendorId: (sanitized.vendorId && sanitized.vendorId !== "v-lily") ? sanitized.vendorId : "vend-livi", vendorName: "Livi" };
       }
-      return r;
+      return sanitized;
     });
   };
   const normalizeLiviCargos = (rawList) => {
@@ -428,7 +429,7 @@ export default function App() {
         } else if (moduleKey === TRACKABLE_MODULES.REQUESTS) {
           const res = await fetch("/api/requests");
           const data = await res.json();
-          if (Array.isArray(data)) setRequests(data.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" })));
+          if (Array.isArray(data)) setRequests(data.map(sanitizePurchasePunchFields));
         } else if (moduleKey === TRACKABLE_MODULES.ITEMS) {
           const res = await fetch("/api/items");
           const data = await res.json();
@@ -1645,7 +1646,7 @@ export default function App() {
           });
         }
         effectiveVendors = Array.isArray(data.vendors) ? data.vendors : [];
-        effectiveRequests = Array.isArray(data.requests) ? data.requests.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" })) : [];
+        effectiveRequests = Array.isArray(data.requests) ? data.requests.map(sanitizePurchasePunchFields) : [];
         effectiveCargos = Array.isArray(data.cargos) ? data.cargos : [];
         effectiveCargoCompanies = Array.isArray(data.cargoCompanies) ? data.cargoCompanies : [];
         effectiveItems = Array.isArray(data.items) ? data.items : [];
@@ -1666,7 +1667,7 @@ export default function App() {
             ];
             const [reqRes, venRes, carRes, ccRes] = await Promise.all(fetches);
             if (Array.isArray(reqRes) && reqRes.length > 0) {
-              effectiveRequests = reqRes.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" }));
+              effectiveRequests = reqRes.map(sanitizePurchasePunchFields);
             }
             if (Array.isArray(venRes) && venRes.length > 0) {
               effectiveVendors = venRes;
@@ -2102,7 +2103,7 @@ export default function App() {
         fetch(`/api/users?_t=${cacheBuster}`).then(r => r.ok ? r.json() : []).catch(() => []),
         fetch(`/api/items?_t=${cacheBuster}`).then(r => r.ok ? r.json() : []).catch(() => [])
       ]);
-      if (Array.isArray(rRes) && rRes.length > 0) setRequests(rRes.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" })));
+      if (Array.isArray(rRes) && rRes.length > 0) setRequests(rRes.map(sanitizePurchasePunchFields));
       if (Array.isArray(cRes) && cRes.length > 0) setCargos(cRes);
       if (Array.isArray(vRes) && vRes.length > 0) setVendors(vRes);
       if (Array.isArray(ccRes) && ccRes.length > 0) setCargoCompanies(ccRes);
@@ -2161,7 +2162,7 @@ export default function App() {
           setVendors(data.vendors);
         }
         if (Array.isArray(data.requests)) {
-          setRequests(data.requests.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" })));
+          setRequests(data.requests.map(sanitizePurchasePunchFields));
         }
         if (Array.isArray(data.cargos)) {
           setCargos(data.cargos);
@@ -2515,14 +2516,14 @@ export default function App() {
 
   const updateRequest = async (updatedReq) => {
     const oldReq = requests.find(r => r.id === updatedReq.id);
-    const newReq = {
+    const newReq = sanitizePurchasePunchFields({
       ...updatedReq,
       vendorAssignedAt: (updatedReq.vendorId && !updatedReq.vendorAssignedAt) ? new Date().toISOString() : (updatedReq.vendorAssignedAt || oldReq?.vendorAssignedAt || ""),
       vendorAssignedBy: updatedReq.vendorAssignedBy || (updatedReq.vendorId ? (currentUser?.id || "") : (oldReq?.vendorAssignedBy || "")),
       vendorAssignedByName: updatedReq.vendorAssignedByName || (updatedReq.vendorId ? (currentUser?.name || currentUser?.role || "Purchaser") : (oldReq?.vendorAssignedByName || "")),
       timestamp: updatedReq.timestamp || oldReq?.timestamp || updatedReq.orderDate || new Date().toISOString(),
       actualReceivedDate: updatedReq.isMaterialRec === "Yes" ? (updatedReq.actualReceivedDate || "2026-06-11") : ""
-    };
+    });
     // ⚡ Optimistic local state update:
     setRequests(prev => prev.map(r => r.id === newReq.id ? newReq : r));
     currentDataVersionRef.current = Date.now();
@@ -2566,7 +2567,7 @@ export default function App() {
   };
 
   const batchUpdateRequests = async (updatedReqs, customAction = "BATCH_UPDATE_REQUESTS", customDetails = "") => {
-    const mapped = updatedReqs.map(req => ({
+    const mapped = updatedReqs.map(req => sanitizePurchasePunchFields({
       ...req,
       vendorAssignedAt: (req.vendorId && !req.vendorAssignedAt) ? new Date().toISOString() : (req.vendorAssignedAt || ""),
       vendorAssignedBy: req.vendorAssignedBy || (req.vendorId ? (currentUser?.id || "") : ""),
@@ -2896,7 +2897,7 @@ const cancelRequests = async (requestIds, reason = "") => {
       const itemCartons = (ipcNum > 0) ? Math.ceil(pickedQty / ipcNum) : null;
       const remainingCartons = (ipcNum > 0 && remainingQty > 0) ? Math.ceil(remainingQty / ipcNum) : null;
 
-      const updatedReq = {
+      const updatedReq = sanitizePurchasePunchFields({
         ...r,
         cargoId: newCargoId,
         vendorReadyDate: autoReadyDate,
@@ -2911,7 +2912,7 @@ const cancelRequests = async (requestIds, reason = "") => {
         totalRmb: effectivePrice > 0 ? effectivePrice * pickedQty : (r.priceRmb ? parseFloat(r.priceRmb) * pickedQty : r.totalRmb),
         itemsPerCarton: ipcNum > 0 ? ipcNum : (r.itemsPerCarton || null),
         totalCartons: itemCartons
-      };
+      });
       updatedItems.push(updatedReq);
 
       if (remainingQty > 0) {
@@ -3013,7 +3014,7 @@ const cancelRequests = async (requestIds, reason = "") => {
       const shortageAction = recInfo?.shortageAction || "cancel";
       const shortageQty = expectedQty > receivedQty ? expectedQty - receivedQty : 0;
 
-      const updatedReq = {
+      const updatedReq = sanitizePurchasePunchFields({
         ...r,
         cargoEta: cargoWithDate.cargoEta || r.cargoEta || "",
         cargoShippingDate: cargoWithDate.cargoShippingDate || r.cargoShippingDate || "",
@@ -3025,7 +3026,7 @@ const cancelRequests = async (requestIds, reason = "") => {
         shortageQty: shortageQty,
         vendorId: updatedCargo.vendorId || r.vendorId || "",
         vendorName: updatedCargo.vendorName || r.vendorName || ""
-      };
+      });
       updatedItems.push(updatedReq);
 
       if (isNowReceived && shortageQty > 0 && shortageAction === "reorder") {
@@ -4139,7 +4140,7 @@ const cancelRequests = async (requestIds, reason = "") => {
         try {
           const rRes = await fetch(`/api/requests?_t=${Date.now()}`).then(r => r.ok ? r.json() : null);
           if (Array.isArray(rRes)) {
-            setRequests(rRes.map(r => ({ ...r, purchaseUpdated: r.purchaseUpdated || "No" })));
+            setRequests(rRes.map(sanitizePurchasePunchFields));
           }
         } catch (e) {}
 

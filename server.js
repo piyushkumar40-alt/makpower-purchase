@@ -384,6 +384,39 @@ function formatCargoForResponse(c) {
   }
 }
 
+/**
+ * Strict ledger punch rule:
+ * An order can NEVER be marked purchaseUpdated = "Yes" without explicit human punch audit fields
+ * (non-empty purchaseUpdatedAt, purchaseUpdatedBy, and purchaseUpdatedById).
+ * Split/shortage orders without valid packing punch metadata also stay unpunched for packing.
+ */
+function hasValidPurchasePunchAudit(r) {
+  if (!r || String(r.purchaseUpdated || "").trim() !== "Yes") return false;
+  const at = String(r.purchaseUpdatedAt || "").trim();
+  const by = String(r.purchaseUpdatedBy || "").trim();
+  const byId = String(r.purchaseUpdatedById || "").trim();
+  if (!at || !by || !byId) return false;
+  if (by.toLowerCase().includes("pre-audit")) return false;
+  return true;
+}
+
+function enforceStrictPurchasePunchRules(r) {
+  if (!r || typeof r !== "object") return r;
+  if (!hasValidPurchasePunchAudit(r)) {
+    r.purchaseUpdated = "No";
+    r.purchaseUpdatedAt = "";
+    r.purchaseUpdatedBy = "";
+    r.purchaseUpdatedById = "";
+  }
+  if (r.parentRequestId && !String(r.packingOrderedAt || "").trim() && !String(r.packingOrderedBy || "").trim()) {
+    r.packingOrderedByNitin = "No";
+    r.packingOrderedAt = "";
+    r.packingOrderedBy = "";
+    r.packingOrderedById = "";
+  }
+  return r;
+}
+
 // Lightweight serializer for outgoing requests in lists/state endpoints (strips multi-megabyte base64 photos)
 function formatRequestForResponse(r) {
   if (!r) return r;
@@ -439,7 +472,10 @@ function formatRequestForResponse(r) {
       advancePayment: r.advancePayment ? parseFloat(r.advancePayment) : "",
       balancePayment: r.balancePayment ? parseFloat(r.balancePayment) : "",
       vendorEddHistory: safeJsonParse(r.vendorEddHistory, []),
-      purchaseUpdated: r.purchaseUpdated || "No"
+      purchaseUpdated: hasValidPurchasePunchAudit(r) ? "Yes" : "No",
+      purchaseUpdatedAt: hasValidPurchasePunchAudit(r) ? (r.purchaseUpdatedAt || "") : "",
+      purchaseUpdatedBy: hasValidPurchasePunchAudit(r) ? (r.purchaseUpdatedBy || "") : "",
+      purchaseUpdatedById: hasValidPurchasePunchAudit(r) ? (r.purchaseUpdatedById || "") : ""
     };
   } catch (err) {
     return r;
@@ -669,6 +705,36 @@ async function ensureCoreDatabaseSchema() {
 
   // Restore any accidental vendor changes and strictly isolate Lily to genuinely unknown vendors for Rahul Kumar
   await restoreAccidentalVendorChanges();
+
+  // Restore any unverified / non-human purchaseUpdated = 'Yes' rows back to 'No'
+  await restoreUnverifiedPunchedItems();
+}
+
+/**
+ * Unchecks any requests marked purchaseUpdated = 'Yes' that lack valid human punch audit fields
+ * (purchaseUpdatedAt, purchaseUpdatedBy, purchaseUpdatedById) so auto-marked/legacy rows stay unchecked.
+ */
+async function restoreUnverifiedPunchedItems() {
+  if (!isPg || !pool) return;
+  try {
+    await pool.query(`
+      UPDATE requests
+      SET "purchaseUpdated" = 'No',
+          "purchaseUpdatedAt" = '',
+          "purchaseUpdatedBy" = '',
+          "purchaseUpdatedById" = ''
+      WHERE "purchaseUpdated" = 'Yes'
+        AND (
+          "purchaseUpdatedAt" IS NULL OR TRIM("purchaseUpdatedAt") = ''
+          OR "purchaseUpdatedBy" IS NULL OR TRIM("purchaseUpdatedBy") = ''
+          OR "purchaseUpdatedById" IS NULL OR TRIM("purchaseUpdatedById") = ''
+          OR LOWER("purchaseUpdatedBy") LIKE '%pre-audit%'
+        );
+    `);
+    console.log("Verified and restored unpunched/unverified purchaseUpdated records in PG database.");
+  } catch (err) {
+    console.warn("Notice: restoreUnverifiedPunchedItems error in PG:", err.message);
+  }
 }
 
 /**
@@ -987,20 +1053,11 @@ function readLocalJson() {
     });
 
     if (Array.isArray(data.requests)) {
-      data.requests = data.requests.map(r => {
-        const isUnverified = (r.id === 'req-1793439895687-0') ||
-          (r.purchaseUpdated === 'Yes' && (!r.purchaseUpdatedAt || !r.purchaseUpdatedBy)) ||
-          (String(r.purchaseUpdatedAt || '').startsWith('2026-11-26'));
-        return {
-          ...r,
-          purchaseUpdated: isUnverified ? 'No' : (r.purchaseUpdated || 'No'),
-          purchaseUpdatedAt: isUnverified ? '' : (r.purchaseUpdatedAt || ''),
-          purchaseUpdatedBy: isUnverified ? '' : (r.purchaseUpdatedBy || ''),
-          purchaseUpdatedById: isUnverified ? '' : (r.purchaseUpdatedById || ''),
-          timestamp: r.timestamp || r.orderDate || "",
-          vendorEddHistory: safeJsonParse(r.vendorEddHistory, [])
-        };
-      });
+      data.requests = data.requests.map(r => enforceStrictPurchasePunchRules({
+        ...r,
+        timestamp: r.timestamp || r.orderDate || "",
+        vendorEddHistory: safeJsonParse(r.vendorEddHistory, [])
+      }));
     }
     if (Array.isArray(data.cargos)) {
       data.cargos = data.cargos.map(c => ({
@@ -1914,42 +1971,7 @@ async function setupPgDatabase() {
     await pool.query(`UPDATE requests SET "purchaseUpdated" = 'No' WHERE "purchaseUpdated" IS NULL OR "purchaseUpdated" = ''`);
 
     // ==================== RESTORATION: UNPUNCH NON-HUMAN & UNVERIFIED ORDERS ====================
-    try {
-      // 1. Specifically restore Hunter Speaker #req-1793439895687-0 back to unpunched
-      await pool.query(`
-        UPDATE requests
-        SET "purchaseUpdated" = 'No',
-            "purchaseUpdatedAt" = '',
-            "purchaseUpdatedBy" = '',
-            "purchaseUpdatedById" = ''
-        WHERE "id" = 'req-1793439895687-0';
-      `);
-
-      // 2. Restore any requests marked 'Yes' without valid human punch audit info (ghost/pre-audit punches)
-      await pool.query(`
-        UPDATE requests
-        SET "purchaseUpdated" = 'No',
-            "purchaseUpdatedAt" = '',
-            "purchaseUpdatedBy" = '',
-            "purchaseUpdatedById" = ''
-        WHERE "purchaseUpdated" = 'Yes'
-          AND ("purchaseUpdatedAt" IS NULL OR "purchaseUpdatedAt" = '' OR "purchaseUpdatedBy" IS NULL OR "purchaseUpdatedBy" = '');
-      `);
-
-      // 3. Restore any orders accidentally stamped today (2026-11-26) during viewing/testing
-      await pool.query(`
-        UPDATE requests
-        SET "purchaseUpdated" = 'No',
-            "purchaseUpdatedAt" = '',
-            "purchaseUpdatedBy" = '',
-            "purchaseUpdatedById" = ''
-        WHERE "purchaseUpdatedAt" LIKE '2026-11-26%';
-      `);
-
-      console.log("Safely restored unverified/ghost punched items to unpunched state in PG database.");
-    } catch (unpunchErr) {
-      console.warn("Notice: restoreUnverifiedPunchedItems error in PG:", unpunchErr.message);
-    }
+    await restoreUnverifiedPunchedItems();
 
     // Seed default settings
     const settingsCheck = await pool.query("SELECT COUNT(*) FROM settings");
@@ -4605,18 +4627,8 @@ function buildRequestUpsert(r) {
     r.vendorReadyDate = r.cargoShippingDate || (typeof r.cargoAssignedAt === "string" ? r.cargoAssignedAt.split("T")[0] : new Date().toISOString().split("T")[0]);
   }
 
-  // STRICT SAFETY GUARD: Prevent orders from ever being auto-punched or punched by themselves.
-  // Any split order or shortage balance (parentRequestId exists) must start unpunched on creation.
-  if (r.parentRequestId && !r.purchaseUpdatedAt && !r.purchaseUpdatedBy) {
-    r.purchaseUpdated = "No";
-    r.purchaseUpdatedAt = "";
-    r.purchaseUpdatedBy = "";
-    r.purchaseUpdatedById = "";
-    r.packingOrderedByNitin = "No";
-    r.packingOrderedAt = "";
-    r.packingOrderedBy = "";
-    r.packingOrderedById = "";
-  }
+  // STRICT SAFETY GUARD: Prevent orders from ever being auto-punched or punched without valid human punch audit fields.
+  enforceStrictPurchasePunchRules(r);
   const query = `
     INSERT INTO requests (
       "id", "purchaserId", "vendorId", "orderDate", "type", "model", "orderQuantity",
@@ -4740,17 +4752,8 @@ function upsertRequestsLocalJson(data, reqs) {
       r.vendorReadyDate = r.cargoShippingDate || (r.cargoAssignedAt ? r.cargoAssignedAt.split("T")[0] : new Date().toISOString().split("T")[0]);
     }
     r.vendorEddHistory = safeJsonParse(r.vendorEddHistory, []);
-    // STRICT SAFETY GUARD: Prevent split orders from inheriting parent punch status
-    if (r.parentRequestId && !r.purchaseUpdatedAt && !r.purchaseUpdatedBy) {
-      r.purchaseUpdated = "No";
-      r.purchaseUpdatedAt = "";
-      r.purchaseUpdatedBy = "";
-      r.purchaseUpdatedById = "";
-      r.packingOrderedByNitin = "No";
-      r.packingOrderedAt = "";
-      r.packingOrderedBy = "";
-      r.packingOrderedById = "";
-    }
+    // STRICT SAFETY GUARD: Prevent auto-punching or split orders inheriting punch status
+    enforceStrictPurchasePunchRules(r);
     const idx = data.requests.findIndex(x => x.id === r.id);
     if (idx !== -1) {
       data.requests[idx] = { ...data.requests[idx], ...r };
