@@ -2144,72 +2144,78 @@ export default function RahulDashboard({
                 className={`btn btn-sm ${quickStatus === "coming" ? "btn-primary" : "btn-secondary"}`}
                 style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "coming" ? "#fff" : "#38bdf8", borderColor: "rgba(56, 189, 248, 0.4)" }}
               >
-                🚚 What's Coming (In Transit & Ready)
+                {isNitin ? "🚚 What's Coming (In Transit & Ready)" : "🚚 In Transit"}
               </button>
 
-              <button 
-                onClick={() => { setQuickStatus("pipeline"); setGroupingTypeOverride(null); }}
-                className={`btn btn-sm ${quickStatus === "pipeline" ? "btn-primary" : "btn-secondary"}`}
-                style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "pipeline" ? "#fff" : "#818cf8", borderColor: "rgba(129, 140, 248, 0.4)" }}
-              >
-                📍 Where Item Is Now (Active Pipeline)
-              </button>
+              {isNitin && (
+                <button 
+                  onClick={() => { setQuickStatus("pipeline"); setGroupingTypeOverride(null); }}
+                  className={`btn btn-sm ${quickStatus === "pipeline" ? "btn-primary" : "btn-secondary"}`}
+                  style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "pipeline" ? "#fff" : "#818cf8", borderColor: "rgba(129, 140, 248, 0.4)" }}
+                >
+                  📍 Where Item Is Now (Active Pipeline)
+                </button>
+              )}
 
               <button 
                 onClick={() => { setQuickStatus("delivered"); setGroupingTypeOverride(null); }}
                 className={`btn btn-sm ${quickStatus === "delivered" ? "btn-primary" : "btn-secondary"}`}
-                style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "delivered" ? "#fff" : "#10b981", borderColor: "rgba(16px, 185, 129, 0.4)" }}
+                style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "delivered" ? "#fff" : "#10b981", borderColor: "rgba(16, 185, 129, 0.4)" }}
               >
-                ✅ Delivered (Warehouse Received)
+                {isNitin ? "✅ Delivered (Warehouse Received)" : "✅ Delivered"}
               </button>
 
-              <button 
-                onClick={() => { setActiveTab("pending"); setQuickStatus("pending_mark"); setGroupingTypeOverride(null); setCheckedIds([]); }}
-                className={`btn btn-sm ${quickStatus === "pending_mark" ? "btn-primary" : "btn-secondary"}`}
-                style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "pending_mark" ? "#fff" : "#ec4899", borderColor: "rgba(236, 72, 153, 0.4)" }}
-              >
-                {isNitin ? "⏳ Pending Packing Purchase" : "⏳ Pending Mark in Ledger"}
-              </button>
+              {isNitin && (
+                <>
+                  <button 
+                    onClick={() => { setActiveTab("pending"); setQuickStatus("pending_mark"); setGroupingTypeOverride(null); setCheckedIds([]); }}
+                    className={`btn btn-sm ${quickStatus === "pending_mark" ? "btn-primary" : "btn-secondary"}`}
+                    style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "pending_mark" ? "#fff" : "#ec4899", borderColor: "rgba(236, 72, 153, 0.4)" }}
+                  >
+                    ⏳ Pending Packing Purchase
+                  </button>
 
-              <button 
-                onClick={() => { setActiveTab("submitted"); setQuickStatus("marked"); setGroupingTypeOverride(null); setCheckedIds([]); }}
-                className={`btn btn-sm ${quickStatus === "marked" ? "btn-primary" : "btn-secondary"}`}
-                style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "marked" ? "#fff" : "#a855f7", borderColor: "rgba(168, 85, 247, 0.4)" }}
-              >
-                {isNitin ? "✓ Packing Purchased" : "✓ Marked in Ledger"}
-              </button>
+                  <button 
+                    onClick={() => { setActiveTab("submitted"); setQuickStatus("marked"); setGroupingTypeOverride(null); setCheckedIds([]); }}
+                    className={`btn btn-sm ${quickStatus === "marked" ? "btn-primary" : "btn-secondary"}`}
+                    style={{ fontSize: "0.78rem", padding: "5px 12px", color: quickStatus === "marked" ? "#fff" : "#a855f7", borderColor: "rgba(168, 85, 247, 0.4)" }}
+                  >
+                    ✓ Packing Purchased
+                  </button>
 
-              <button 
-                onClick={() => {
-                  setGroupingTypeOverride(null);
-                  if (quickStatus === "cancelled" || filterStage === "cancelled") {
-                    setQuickStatus("all");
-                    setFilterStage("all");
-                  } else {
-                    setQuickStatus("cancelled");
-                    setFilterStage("cancelled");
-                    setFilterVendor("");
-                    setFilterPurchaser("");
-                    setFilterCategory("");
-                    setFilterCargo("");
-                    setFilterTransport("");
-                    setSearchQuery("");
-                    setFromDate("");
-                    setToDate("");
-                  }
-                }}
-                className={`btn btn-sm ${(quickStatus === "cancelled" || filterStage === "cancelled") ? "btn-primary" : "btn-secondary"}`}
-                style={{ 
-                  fontSize: "0.78rem", 
-                  padding: "5px 12px", 
-                  color: (quickStatus === "cancelled" || filterStage === "cancelled") ? "#fff" : "#ef4444", 
-                  borderColor: "rgba(239, 68, 68, 0.4)",
-                  background: (quickStatus === "cancelled" || filterStage === "cancelled") ? "rgba(239, 68, 68, 0.2)" : "transparent",
-                  fontWeight: (quickStatus === "cancelled" || filterStage === "cancelled") ? 700 : 500
-                }}
-              >
-                🚫 Cancelled Orders ({cancelledRequestsCount})
-              </button>
+                  <button 
+                    onClick={() => {
+                      setGroupingTypeOverride(null);
+                      if (quickStatus === "cancelled" || filterStage === "cancelled") {
+                        setQuickStatus("all");
+                        setFilterStage("all");
+                      } else {
+                        setQuickStatus("cancelled");
+                        setFilterStage("cancelled");
+                        setFilterVendor("");
+                        setFilterPurchaser("");
+                        setFilterCategory("");
+                        setFilterCargo("");
+                        setFilterTransport("");
+                        setSearchQuery("");
+                        setFromDate("");
+                        setToDate("");
+                      }
+                    }}
+                    className={`btn btn-sm ${(quickStatus === "cancelled" || filterStage === "cancelled") ? "btn-primary" : "btn-secondary"}`}
+                    style={{ 
+                      fontSize: "0.78rem", 
+                      padding: "5px 12px", 
+                      color: (quickStatus === "cancelled" || filterStage === "cancelled") ? "#fff" : "#ef4444", 
+                      borderColor: "rgba(239, 68, 68, 0.4)",
+                      background: (quickStatus === "cancelled" || filterStage === "cancelled") ? "rgba(239, 68, 68, 0.2)" : "transparent",
+                      fontWeight: (quickStatus === "cancelled" || filterStage === "cancelled") ? 700 : 500
+                    }}
+                  >
+                    🚫 Cancelled Orders ({cancelledRequestsCount})
+                  </button>
+                </>
+              )}
             </div>
 
 
