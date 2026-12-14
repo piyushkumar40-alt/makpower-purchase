@@ -516,9 +516,46 @@ export default function RahulDashboard({
 
   const isItemMarked = (r) => isNitin ? (r.packingOrderedByNitin === "Yes") : (r.purchaseUpdated === "Yes");
 
+  // Shared vendor group resolver so tab order counts and groupedOrders stay 100% consistent
+  const resolveVendorGroupInfo = (r) => {
+    const cargoIdStr = String(r.cargoId || "").trim();
+    const directVendor = (vendors || []).find(v => v && (v.id === r.vendorId || (v.name && v.name.trim().toLowerCase() === String(r.vendorName || "").trim().toLowerCase())));
+    let vId = directVendor ? directVendor.id : (r.vendorId || "unassigned");
+    let vendorName = directVendor ? directVendor.name : (r.vendorName || "");
+    if (!directVendor || !vendorName || vendorName === "Unknown Vendor" || vendorName === "—" || vendorName === "Unassigned Vendor" || cargoIdStr.includes("1792575495632")) {
+      const resV = resolveItemVendor(r, vendors, requests, cargos);
+      if (resV && resV.name && resV.name !== "Unknown Vendor") {
+        vId = resV.id || vId;
+        vendorName = resV.name;
+      } else {
+        vendorName = vendorName || (vId === "unassigned" ? "Unassigned Vendor" : "Unknown Vendor");
+      }
+    }
+    const oDate = r.orderDate || "No Date";
+    const pName = getPurchaserName(r) || "Unassigned Purchaser";
+    return {
+      groupKey: `${vId}__${oDate}__${pName}`,
+      vId,
+      vendorName,
+      oDate,
+      pName
+    };
+  };
+
+  const countOrdersInList = (list) => {
+    const keys = new Set();
+    (list || []).forEach(r => {
+      keys.add(activeGroupingMode === "cargo" ? (r.cargoId || "unassigned_cargo") : resolveVendorGroupInfo(r).groupKey);
+    });
+    return keys.size;
+  };
+
   // Partitioned requests for Mark Purchases / Packing Purchased
   const pendingRequests = useMemo(() => eligibleRequests.filter(r => !isItemMarked(r)), [eligibleRequests, isNitin]);
   const submittedRequests = useMemo(() => eligibleRequests.filter(r => isItemMarked(r)), [eligibleRequests, isNitin]);
+  const pendingOrdersCount = useMemo(() => countOrdersInList(pendingRequests), [pendingRequests, activeGroupingMode, vendors, requests, cargos, purchasers]);
+  const submittedOrdersCount = useMemo(() => countOrdersInList(submittedRequests), [submittedRequests, activeGroupingMode, vendors, requests, cargos, purchasers]);
+  const eligibleOrdersCount = useMemo(() => countOrdersInList(eligibleRequests), [eligibleRequests, activeGroupingMode, vendors, requests, cargos, purchasers]);
 
   // Active requests for the current tab:
   // When looking for cancelled orders, look across eligible requests.
@@ -918,26 +955,7 @@ export default function RahulDashboard({
 
     // Otherwise: Group by Vendor + Order Date + Purchaser
     filteredRequests.forEach(r => {
-      // 1. Direct vendor match from vendors list:
-      const cargoIdStr = String(r.cargoId || "").trim();
-      const directVendor = (vendors || []).find(v => v && (v.id === r.vendorId || (v.name && v.name.trim().toLowerCase() === String(r.vendorName || '').trim().toLowerCase())));
-      let vId = directVendor ? directVendor.id : (r.vendorId || "unassigned");
-      let vendorName = directVendor ? directVendor.name : (r.vendorName || "");
-      
-      // If vendor is genuinely unknown or cargo-1792575495632, resolve true vendor:
-      if (!directVendor || !vendorName || vendorName === "Unknown Vendor" || vendorName === "—" || vendorName === "Unassigned Vendor" || cargoIdStr.includes("1792575495632")) {
-        const resV = resolveItemVendor(r, vendors, requests, cargos);
-        if (resV && resV.name && resV.name !== "Unknown Vendor") {
-          vId = resV.id || vId;
-          vendorName = resV.name;
-        } else {
-          vendorName = vendorName || (vId === "unassigned" ? "Unassigned Vendor" : "Unknown Vendor");
-        }
-      }
-
-      const oDate = r.orderDate || "No Date";
-      const pName = getPurchaserName(r) || "Unassigned Purchaser";
-      const groupKey = `${vId}__${oDate}__${pName}`;
+      const { groupKey, vId, vendorName, oDate, pName } = resolveVendorGroupInfo(r);
 
       if (!map.has(groupKey)) {
         map.set(groupKey, {
@@ -2079,7 +2097,7 @@ export default function RahulDashboard({
               className={`tab-btn ${activeTab === "pending" ? "active" : ""}`}
               style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
-              <Clock size={15} /> {isNitin ? "Pending Packing Orders" : "Pending Mark Purchases"} ({pendingRequests.length})
+              <Clock size={15} /> {isNitin ? "Pending Packing Orders" : "Pending Mark Purchases"} ({pendingOrdersCount} {pendingOrdersCount === 1 ? "Order" : "Orders"} & {pendingRequests.length} {pendingRequests.length === 1 ? "Item" : "Items"})
             </button>
 
             <button 
@@ -2091,7 +2109,7 @@ export default function RahulDashboard({
               className={`tab-btn ${activeTab === "submitted" ? "active" : ""}`}
               style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
-              <CheckCircle size={15} /> {isNitin ? "Packing Purchased Archive" : "Marked in Ledger Archive"} ({submittedRequests.length})
+              <CheckCircle size={15} /> {isNitin ? "Packing Purchased Archive" : "Marked in Ledger Archive"} ({submittedOrdersCount} {submittedOrdersCount === 1 ? "Order" : "Orders"} & {submittedRequests.length} {submittedRequests.length === 1 ? "Item" : "Items"})
             </button>
 
             {!isNitin && (
@@ -2104,7 +2122,7 @@ export default function RahulDashboard({
                 className={`tab-btn ${activeTab === "all" ? "active" : ""}`}
                 style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
               >
-                <Layers size={15} /> All (Marked + Unmarked) ({eligibleRequests.length})
+                <Layers size={15} /> All (Marked + Unmarked) ({eligibleOrdersCount} {eligibleOrdersCount === 1 ? "Order" : "Orders"} & {eligibleRequests.length} {eligibleRequests.length === 1 ? "Item" : "Items"})
               </button>
             )}
           </div>
