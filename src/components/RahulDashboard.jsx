@@ -2097,7 +2097,7 @@ export default function RahulDashboard({
               className={`tab-btn ${activeTab === "pending" ? "active" : ""}`}
               style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
-              <Clock size={15} /> {isNitin ? "Pending Packing Orders" : "Pending Mark Purchases"} ({pendingOrdersCount} {pendingOrdersCount === 1 ? "Order" : "Orders"} & {pendingRequests.length} {pendingRequests.length === 1 ? "Item" : "Items"})
+              <Clock size={15} /> {isNitin ? "Pending Packing Orders" : "Pending Mark Purchases"} ({pendingOrdersCount} {pendingOrdersCount === 1 ? "Order" : "Orders"})
             </button>
 
             <button 
@@ -2109,7 +2109,7 @@ export default function RahulDashboard({
               className={`tab-btn ${activeTab === "submitted" ? "active" : ""}`}
               style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
             >
-              <CheckCircle size={15} /> {isNitin ? "Packing Purchased Archive" : "Marked in Ledger Archive"} ({submittedOrdersCount} {submittedOrdersCount === 1 ? "Order" : "Orders"} & {submittedRequests.length} {submittedRequests.length === 1 ? "Item" : "Items"})
+              <CheckCircle size={15} /> {isNitin ? "Packing Purchased Archive" : "Marked in Ledger Archive"} ({submittedOrdersCount} {submittedOrdersCount === 1 ? "Order" : "Orders"})
             </button>
 
             {!isNitin && (
@@ -2122,7 +2122,7 @@ export default function RahulDashboard({
                 className={`tab-btn ${activeTab === "all" ? "active" : ""}`}
                 style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
               >
-                <Layers size={15} /> All (Marked + Unmarked) ({eligibleOrdersCount} {eligibleOrdersCount === 1 ? "Order" : "Orders"} & {eligibleRequests.length} {eligibleRequests.length === 1 ? "Item" : "Items"})
+                <Layers size={15} /> All (Marked + Unmarked) ({eligibleOrdersCount} {eligibleOrdersCount === 1 ? "Order" : "Orders"})
               </button>
             )}
           </div>
