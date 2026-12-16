@@ -20,19 +20,32 @@ const LABEL_STYLE = {
   lineHeight: "1.2"
 };
 
+function extractAliasPart(rawAliasOrDisplay, canonicalName) {
+  const cleanCanonical = String(canonicalName || "").trim();
+  let cleanAlias = String(rawAliasOrDisplay || "").trim();
+  if (!cleanAlias) return "";
+  if (cleanCanonical) {
+    const suffix = `/${cleanCanonical}`;
+    if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
+      cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
+    }
+  }
+  return cleanAlias.replace(/\/+$/, "").trim();
+}
+
 function formatAliasDisplayName(aliasName, canonicalName) {
   const cleanCanonical = String(canonicalName || "").trim();
-  let cleanAlias = String(aliasName || "").trim();
+  const cleanAlias = extractAliasPart(aliasName, cleanCanonical);
   if (!cleanAlias) return cleanCanonical;
   if (!cleanCanonical) return cleanAlias;
-  const suffix = `/${cleanCanonical}`;
-  if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
-    cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
-  }
-  cleanAlias = cleanAlias.replace(/\/+$/, "").trim();
-  if (!cleanAlias) return cleanCanonical;
   return `${cleanAlias}/${cleanCanonical}`;
 }
+
+const TYPE_OPTIONS = [
+  { value: "alias", label: "Merge / Alias Name" },
+  { value: "item", label: "New Item" },
+  { value: "party", label: "New Party" }
+];
 
 export default function ReturnNamesManagerView({
   masters,
@@ -46,22 +59,20 @@ export default function ReturnNamesManagerView({
   onDeleteItemAlias
 }) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [addType, setAddType] = useState("alias");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
-  // Add Alias form
+  // Add forms
   const [aliasForm, setAliasForm] = useState({ canonicalItemName: "", aliasName: "" });
-  const [editingAliasId, setEditingAliasId] = useState(null);
-  const [editAliasForm, setEditAliasForm] = useState({ canonicalItemName: "", aliasName: "" });
-
-  // Add/Edit New Item
   const [itemForm, setItemForm] = useState({ name: "", category: "", unit: "Pcs" });
-  const [editingItemId, setEditingItemId] = useState(null);
-  const [editItemForm, setEditItemForm] = useState({ name: "", category: "", unit: "Pcs" });
-
-  // Add/Edit New Party
   const [partyForm, setPartyForm] = useState({ name: "", city: "", state: "", phone: "" });
-  const [editingPartyId, setEditingPartyId] = useState(null);
+
+  // Single inline edit target across unified table: "alias:<id>" | "item:<id>" | "party:<id>"
+  const [editingKey, setEditingKey] = useState(null);
+  const [editAliasForm, setEditAliasForm] = useState({ canonicalItemName: "", aliasName: "" });
+  const [editItemForm, setEditItemForm] = useState({ name: "", category: "", unit: "Pcs" });
   const [editPartyForm, setEditPartyForm] = useState({ name: "", city: "", state: "", phone: "" });
 
   const allItemsOptions = useMemo(
@@ -82,41 +93,79 @@ export default function ReturnNamesManagerView({
     return Array.from(cats).sort((a, b) => a.localeCompare(b));
   }, [masters?.categories, masters?.items]);
 
-  const q = searchQuery.trim().toLowerCase();
+  const rawAliases = useMemo(() => masters?.aliases || [], [masters?.aliases]);
+  const rawCustomItems = useMemo(() => masters?.customItems || [], [masters?.customItems]);
+  const rawCustomParties = useMemo(() => masters?.customParties || [], [masters?.customParties]);
 
-  const aliases = useMemo(() => {
-    const list = masters?.aliases || [];
-    if (!q) return list;
-    return list.filter(
-      a =>
-        String(a.displayName || "").toLowerCase().includes(q) ||
-        String(a.aliasName || "").toLowerCase().includes(q) ||
-        String(a.canonicalItemName || "").toLowerCase().includes(q)
-    );
-  }, [masters?.aliases, q]);
+  const unifiedRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const rows = [];
 
-  const customItems = useMemo(() => {
-    const list = masters?.customItems || [];
-    if (!q) return list;
-    return list.filter(
-      i =>
-        String(i.name || "").toLowerCase().includes(q) ||
-        String(i.category || "").toLowerCase().includes(q) ||
-        String(i.mergedIntoItemName || "").toLowerCase().includes(q)
-    );
-  }, [masters?.customItems, q]);
+    if (typeFilter === "all" || typeFilter === "alias") {
+      for (const al of rawAliases) {
+        const displayName = al.displayName || formatAliasDisplayName(al.aliasName, al.canonicalItemName);
+        if (
+          q &&
+          !String(displayName).toLowerCase().includes(q) &&
+          !String(al.aliasName || "").toLowerCase().includes(q) &&
+          !String(al.canonicalItemName || "").toLowerCase().includes(q) &&
+          !String(al.category || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        rows.push({
+          rowKey: `alias:${al.id}`,
+          kind: "alias",
+          id: al.id,
+          data: { ...al, displayName }
+        });
+      }
+    }
 
-  const customParties = useMemo(() => {
-    const list = masters?.customParties || [];
-    if (!q) return list;
-    return list.filter(
-      p =>
-        String(p.name || "").toLowerCase().includes(q) ||
-        String(p.city || "").toLowerCase().includes(q) ||
-        String(p.state || "").toLowerCase().includes(q) ||
-        String(p.mergedIntoPartyName || "").toLowerCase().includes(q)
-    );
-  }, [masters?.customParties, q]);
+    if (typeFilter === "all" || typeFilter === "item") {
+      for (const ci of rawCustomItems) {
+        if (
+          q &&
+          !String(ci.name || "").toLowerCase().includes(q) &&
+          !String(ci.category || "").toLowerCase().includes(q) &&
+          !String(ci.mergedIntoItemName || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        rows.push({
+          rowKey: `item:${ci.id}`,
+          kind: "item",
+          id: ci.id,
+          data: ci
+        });
+      }
+    }
+
+    if (typeFilter === "all" || typeFilter === "party") {
+      for (const cp of rawCustomParties) {
+        if (
+          q &&
+          !String(cp.name || "").toLowerCase().includes(q) &&
+          !String(cp.city || "").toLowerCase().includes(q) &&
+          !String(cp.state || "").toLowerCase().includes(q) &&
+          !String(cp.phone || "").toLowerCase().includes(q) &&
+          !String(cp.mergedIntoPartyName || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        rows.push({
+          rowKey: `party:${cp.id}`,
+          kind: "party",
+          id: cp.id,
+          data: cp
+        });
+      }
+    }
+
+    return rows;
+  }, [rawAliases, rawCustomItems, rawCustomParties, typeFilter, searchQuery]);
+
+  const totalAllCount = rawAliases.length + rawCustomItems.length + rawCustomParties.length;
 
   const runAction = async (fn, successText) => {
     setBusy(true);
@@ -127,20 +176,87 @@ export default function ReturnNamesManagerView({
         setStatusMsg({ type: "error", text: res?.error || "Operation failed." });
         return null;
       }
-      setStatusMsg({ type: "success", text: typeof successText === "function" ? successText(res) : successText });
+      setStatusMsg({
+        type: "success",
+        text: typeof successText === "function" ? successText(res) : successText
+      });
       return res;
     } finally {
       setBusy(false);
     }
   };
 
+  const handleSelectFilterTab = (nextFilter) => {
+    setTypeFilter(nextFilter);
+    setEditingKey(null);
+    if (nextFilter !== "all") {
+      setAddType(nextFilter);
+    }
+  };
+
+  const handleAddSubmit = async (e) => {
+    e.preventDefault();
+    if (addType === "alias") {
+      if (!onAddItemAlias) return;
+      if (!aliasForm.canonicalItemName || !aliasForm.aliasName.trim()) {
+        setStatusMsg({ type: "error", text: "Select an existing item and enter the Return alias name." });
+        return;
+      }
+      const cleanAlias = extractAliasPart(aliasForm.aliasName, aliasForm.canonicalItemName);
+      const ok = await runAction(
+        () => onAddItemAlias({ canonicalItemName: aliasForm.canonicalItemName, aliasName: cleanAlias || aliasForm.aliasName.trim() }),
+        res => `Saved "${res.alias?.displayName || formatAliasDisplayName(aliasForm.aliasName, aliasForm.canonicalItemName)}".`
+      );
+      if (ok) setAliasForm(p => ({ ...p, aliasName: "" }));
+      return;
+    }
+
+    if (addType === "item") {
+      if (!onAddCustomItem) return;
+      if (!itemForm.name.trim()) {
+        setStatusMsg({ type: "error", text: "Enter new Item Name." });
+        return;
+      }
+      const ok = await runAction(
+        () =>
+          onAddCustomItem({
+            name: itemForm.name.trim(),
+            category: itemForm.category.trim() || "General",
+            unit: itemForm.unit.trim() || "Pcs"
+          }),
+        res => res.message || `Added new item "${res.resolvedName || itemForm.name.trim()}".`
+      );
+      if (ok) setItemForm({ name: "", category: "", unit: "Pcs" });
+      return;
+    }
+
+    if (addType === "party") {
+      if (!onAddCustomParty) return;
+      if (!partyForm.name.trim()) {
+        setStatusMsg({ type: "error", text: "Enter new Party Name." });
+        return;
+      }
+      const ok = await runAction(
+        () =>
+          onAddCustomParty({
+            name: partyForm.name.trim(),
+            city: partyForm.city.trim(),
+            state: partyForm.state.trim(),
+            phone: partyForm.phone.trim()
+          }),
+        res => res.message || `Added new party "${res.resolvedName || partyForm.name.trim()}".`
+      );
+      if (ok) setPartyForm({ name: "", city: "", state: "", phone: "" });
+    }
+  };
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
       {/* Header & Search Bar */}
       <div
         className="glass-panel"
         style={{
-          padding: "18px 22px",
+          padding: "16px 20px",
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
@@ -149,12 +265,12 @@ export default function ReturnNamesManagerView({
         }}
       >
         <div>
-          <h3 style={{ margin: 0, fontSize: "1.15rem", display: "flex", alignItems: "center", gap: "8px" }}>
-            <Tag size={20} style={{ color: "var(--primary)" }} />
+          <h3 style={{ margin: 0, fontSize: "1.12rem", display: "flex", alignItems: "center", gap: "8px" }}>
+            <Tag size={19} style={{ color: "var(--primary)" }} />
             <span>New Names &amp; Merged Item Names</span>
           </h3>
-          <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-            View and edit all Return item aliases (e.g. Tarzan/Dc104), new items, and new parties in one place.
+          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+            Merged names (e.g. <strong>Tarzan/Dc104</strong>) show in Return &amp; Rejection only; Admin exports &amp; comparisons remain <strong>Dc104</strong>.
           </span>
         </div>
 
@@ -197,481 +313,481 @@ export default function ReturnNamesManagerView({
         </div>
       )}
 
-      {/* 1. LINKED / MERGED ITEM NAMES (ALIASES) */}
-      <div className="glass-panel" style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-        <div>
-          <h4 style={{ margin: "0 0 4px 0", fontSize: "1.02rem", display: "flex", alignItems: "center", gap: "8px" }}>
-            <Tag size={17} style={{ color: "#38bdf8" }} />
-            <span>Merged / Different Names for Existing Items ({aliases.length})</span>
-          </h4>
-          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-            Shows as <strong>Tarzan/Dc104</strong> in Return &amp; Rejection only; Admin exports &amp; table comparisons remain <strong>Dc104</strong>.
-          </span>
-        </div>
-
-        {onAddItemAlias && (
-          <form
-            onSubmit={async e => {
-              e.preventDefault();
-              if (!aliasForm.canonicalItemName || !aliasForm.aliasName.trim()) {
-                setStatusMsg({ type: "error", text: "Select an existing item and enter the Return name." });
-                return;
-              }
-              const ok = await runAction(
-                () => onAddItemAlias({ canonicalItemName: aliasForm.canonicalItemName, aliasName: aliasForm.aliasName.trim() }),
-                res => `Saved "${res.alias?.displayName || formatAliasDisplayName(aliasForm.aliasName, aliasForm.canonicalItemName)}".`
-              );
-              if (ok) setAliasForm(p => ({ ...p, aliasName: "" }));
-            }}
-            style={{ display: "grid", gridTemplateColumns: "1.3fr 1.1fr auto", gap: "10px", alignItems: "end" }}
-          >
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>Existing Item *</label>
-              <CustomSelect
-                value={aliasForm.canonicalItemName}
-                onChange={val => setAliasForm(p => ({ ...p, canonicalItemName: val || "" }))}
-                options={allItemsOptions}
-                placeholder="Select existing item (e.g. Dc104)..."
-                searchable={true}
-                clearable={true}
-                portal={true}
-                size="md"
-                style={{ height: "34px" }}
-              />
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>Return Name (Alias) *</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="e.g. Tarzan"
-                value={aliasForm.aliasName}
-                onChange={e => setAliasForm(p => ({ ...p, aliasName: e.target.value }))}
-              />
-            </div>
-            <button type="submit" className="btn btn-sm btn-primary" disabled={busy} style={{ height: "34px", whiteSpace: "nowrap" }}>
-              <Plus size={14} /> Add Merge Name
+      {/* UNIFIED TABLE PANEL */}
+      <div className="glass-panel" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        {/* Filter Tabs + Counts */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${typeFilter === "all" ? "btn-primary" : "btn-secondary"}`}
+              style={{ height: "32px" }}
+              onClick={() => handleSelectFilterTab("all")}
+            >
+              All ({totalAllCount})
             </button>
-          </form>
-        )}
-
-        {aliases.length === 0 ? (
-          <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>No item aliases found.</div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="table table-sm align-middle mb-0">
-              <thead>
-                <tr>
-                  <th>Return &amp; Rejection Display</th>
-                  <th>Alias Name</th>
-                  <th>Existing Item</th>
-                  <th>Category</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {aliases.map(al => {
-                  const isEditing = editingAliasId === al.id;
-                  return (
-                    <tr key={al.id}>
-                      <td style={{ fontWeight: 700, color: "var(--primary)" }}>{al.displayName}</td>
-                      <td>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editAliasForm.aliasName}
-                            onChange={e => setEditAliasForm(p => ({ ...p, aliasName: e.target.value }))}
-                          />
-                        ) : (
-                          al.aliasName
-                        )}
-                      </td>
-                      <td>
-                        {isEditing ? (
-                          <CustomSelect
-                            value={editAliasForm.canonicalItemName}
-                            onChange={val => setEditAliasForm(p => ({ ...p, canonicalItemName: val || "" }))}
-                            options={allItemsOptions}
-                            searchable={true}
-                            portal={true}
-                            size="md"
-                            style={{ height: "34px" }}
-                          />
-                        ) : (
-                          al.canonicalItemName
-                        )}
-                      </td>
-                      <td>{al.category || "—"}</td>
-                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                        {isEditing ? (
-                          <div style={{ display: "inline-flex", gap: "6px" }}>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary"
-                              disabled={busy}
-                              onClick={async () => {
-                                const ok = await runAction(
-                                  () => onUpdateItemAlias(al.id, {
-                                    canonicalItemName: editAliasForm.canonicalItemName,
-                                    aliasName: editAliasForm.aliasName.trim()
-                                  }),
-                                  res => `Updated alias to "${res.alias?.displayName || editAliasForm.aliasName}".`
-                                );
-                                if (ok) setEditingAliasId(null);
-                              }}
-                            >
-                              Save
-                            </button>
-                            <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingAliasId(null)}>
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <div style={{ display: "inline-flex", gap: "6px" }}>
-                            {onUpdateItemAlias && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-secondary"
-                                onClick={() => {
-                                  setEditingAliasId(al.id);
-                                  setEditAliasForm({ canonicalItemName: al.canonicalItemName, aliasName: al.aliasName });
-                                }}
-                              >
-                                <Edit3 size={13} /> Edit
-                              </button>
-                            )}
-                            {onDeleteItemAlias && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-secondary"
-                                style={{ color: "#ef4444" }}
-                                disabled={busy}
-                                onClick={async () => {
-                                  if (!window.confirm(`Delete alias "${al.displayName}"?`)) return;
-                                  await runAction(() => onDeleteItemAlias(al.id), `Removed alias "${al.displayName}".`);
-                                }}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <button
+              type="button"
+              className={`btn btn-sm ${typeFilter === "alias" ? "btn-primary" : "btn-secondary"}`}
+              style={{ height: "32px" }}
+              onClick={() => handleSelectFilterTab("alias")}
+            >
+              <Tag size={13} /> Merge / Alias ({rawAliases.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${typeFilter === "item" ? "btn-primary" : "btn-secondary"}`}
+              style={{ height: "32px" }}
+              onClick={() => handleSelectFilterTab("item")}
+            >
+              <Package size={13} /> New Items ({rawCustomItems.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${typeFilter === "party" ? "btn-primary" : "btn-secondary"}`}
+              style={{ height: "32px" }}
+              onClick={() => handleSelectFilterTab("party")}
+            >
+              <UserPlus size={13} /> New Parties ({rawCustomParties.length})
+            </button>
           </div>
-        )}
-      </div>
-
-      {/* 2. NEW ITEMS ADDED IN RETURN */}
-      <div className="glass-panel" style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-        <div>
-          <h4 style={{ margin: "0 0 4px 0", fontSize: "1.02rem", display: "flex", alignItems: "center", gap: "8px" }}>
-            <Package size={17} style={{ color: "#a78bfa" }} />
-            <span>New Items Added ({customItems.length})</span>
-          </h4>
           <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-            New items added in Return can be edited here while pending Admin merge.
+            Showing {unifiedRows.length} {unifiedRows.length === 1 ? "entry" : "entries"}
           </span>
         </div>
 
-        {onAddCustomItem && (
-          <form
-            onSubmit={async e => {
-              e.preventDefault();
-              if (!itemForm.name.trim()) {
-                setStatusMsg({ type: "error", text: "Enter new Item Name." });
-                return;
-              }
-              const ok = await runAction(
-                () => onAddCustomItem({
-                  name: itemForm.name.trim(),
-                  category: itemForm.category.trim() || "General",
-                  unit: itemForm.unit.trim() || "Pcs"
-                }),
-                res => res.message || `Added new item "${res.resolvedName || itemForm.name.trim()}".`
-              );
-              if (ok) setItemForm({ name: "", category: "", unit: "Pcs" });
-            }}
-            style={{ display: "grid", gridTemplateColumns: "1.4fr 1.1fr 0.7fr auto", gap: "10px", alignItems: "end" }}
-          >
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>New Item Name *</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Enter item name..."
-                value={itemForm.name}
-                onChange={e => setItemForm(p => ({ ...p, name: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>Category *</label>
-              <input
-                type="text"
-                list="names-page-item-cats"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Category..."
-                value={itemForm.category}
-                onChange={e => setItemForm(p => ({ ...p, category: e.target.value }))}
-              />
-              <datalist id="names-page-item-cats">
-                {categoryOptions.map(c => <option key={c} value={c} />)}
-              </datalist>
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>Unit</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                value={itemForm.unit}
-                onChange={e => setItemForm(p => ({ ...p, unit: e.target.value }))}
-              />
-            </div>
-            <button type="submit" className="btn btn-sm btn-primary" disabled={busy} style={{ height: "34px", whiteSpace: "nowrap" }}>
-              <Plus size={14} /> Add New Item
-            </button>
-          </form>
-        )}
+        {/* Shared Quick-Add Row inside the same panel */}
+        <form
+          onSubmit={handleAddSubmit}
+          style={{
+            display: "flex",
+            gap: "10px",
+            alignItems: "flex-end",
+            flexWrap: "wrap",
+            padding: "12px",
+            borderRadius: "10px",
+            background: "rgba(15, 23, 42, 0.03)",
+            border: "1px solid var(--border-subtle, rgba(148, 163, 184, 0.25))"
+          }}
+        >
+          <div style={{ minWidth: "170px", flex: "0 0 auto" }}>
+            <label className="form-label" style={LABEL_STYLE}>Entry Type</label>
+            <select
+              className="form-control form-control-sm"
+              style={FIELD_STYLE}
+              value={addType}
+              onChange={e => setAddType(e.target.value)}
+            >
+              {TYPE_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </div>
 
-        {customItems.length === 0 ? (
-          <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>No new items added yet.</div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="table table-sm align-middle mb-0">
-              <thead>
+          {addType === "alias" && (
+            <>
+              <div style={{ flex: "1.3 1 220px", minWidth: "200px" }}>
+                <label className="form-label" style={LABEL_STYLE}>Existing Item *</label>
+                <CustomSelect
+                  value={aliasForm.canonicalItemName}
+                  onChange={val => setAliasForm(p => ({ ...p, canonicalItemName: val || "" }))}
+                  options={allItemsOptions}
+                  placeholder="Select existing item (e.g. Dc104)..."
+                  searchable={true}
+                  clearable={true}
+                  portal={true}
+                  size="md"
+                  style={{ height: "34px" }}
+                />
+              </div>
+              <div style={{ flex: "1 1 180px", minWidth: "160px" }}>
+                <label className="form-label" style={LABEL_STYLE}>Return Name (Alias) *</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="e.g. Tarzan"
+                  value={aliasForm.aliasName}
+                  onChange={e => setAliasForm(p => ({ ...p, aliasName: e.target.value }))}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-sm btn-primary"
+                disabled={busy || !onAddItemAlias}
+                style={{ height: "34px", whiteSpace: "nowrap" }}
+              >
+                <Plus size={14} /> Add Merge Name
+              </button>
+            </>
+          )}
+
+          {addType === "item" && (
+            <>
+              <div style={{ flex: "1.3 1 200px", minWidth: "180px" }}>
+                <label className="form-label" style={LABEL_STYLE}>New Item Name *</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Enter item name..."
+                  value={itemForm.name}
+                  onChange={e => setItemForm(p => ({ ...p, name: e.target.value }))}
+                />
+              </div>
+              <div style={{ flex: "1 1 160px", minWidth: "140px" }}>
+                <label className="form-label" style={LABEL_STYLE}>Category *</label>
+                <input
+                  type="text"
+                  list="names-page-item-cats"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Category..."
+                  value={itemForm.category}
+                  onChange={e => setItemForm(p => ({ ...p, category: e.target.value }))}
+                />
+              </div>
+              <div style={{ width: "90px", flex: "0 0 auto" }}>
+                <label className="form-label" style={LABEL_STYLE}>Unit</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  value={itemForm.unit}
+                  onChange={e => setItemForm(p => ({ ...p, unit: e.target.value }))}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-sm btn-primary"
+                disabled={busy || !onAddCustomItem}
+                style={{ height: "34px", whiteSpace: "nowrap" }}
+              >
+                <Plus size={14} /> Add New Item
+              </button>
+            </>
+          )}
+
+          {addType === "party" && (
+            <>
+              <div style={{ flex: "1.4 1 190px", minWidth: "170px" }}>
+                <label className="form-label" style={LABEL_STYLE}>New Party Name *</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Enter party name..."
+                  value={partyForm.name}
+                  onChange={e => setPartyForm(p => ({ ...p, name: e.target.value }))}
+                />
+              </div>
+              <div style={{ flex: "1 1 120px", minWidth: "110px" }}>
+                <label className="form-label" style={LABEL_STYLE}>City</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Optional"
+                  value={partyForm.city}
+                  onChange={e => setPartyForm(p => ({ ...p, city: e.target.value }))}
+                />
+              </div>
+              <div style={{ flex: "1 1 110px", minWidth: "100px" }}>
+                <label className="form-label" style={LABEL_STYLE}>State</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Optional"
+                  value={partyForm.state}
+                  onChange={e => setPartyForm(p => ({ ...p, state: e.target.value }))}
+                />
+              </div>
+              <div style={{ flex: "1 1 120px", minWidth: "110px" }}>
+                <label className="form-label" style={LABEL_STYLE}>Phone</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FIELD_STYLE}
+                  placeholder="Optional"
+                  value={partyForm.phone}
+                  onChange={e => setPartyForm(p => ({ ...p, phone: e.target.value }))}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-sm btn-primary"
+                disabled={busy || !onAddCustomParty}
+                style={{ height: "34px", whiteSpace: "nowrap" }}
+              >
+                <Plus size={14} /> Add New Party
+              </button>
+            </>
+          )}
+        </form>
+
+        <datalist id="names-page-item-cats">
+          {categoryOptions.map(c => <option key={c} value={c} />)}
+        </datalist>
+
+        {/* Unified Single Table */}
+        <div style={{ overflowX: "auto" }}>
+          <table className="table table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th style={{ width: "44px" }}>#</th>
+                <th style={{ width: "130px" }}>Type</th>
+                <th>Return Display / Name</th>
+                <th>Mapped / Existing Name</th>
+                <th>Details</th>
+                <th>Status</th>
+                <th style={{ textAlign: "right", width: "150px" }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {unifiedRows.length === 0 ? (
                 <tr>
-                  <th>Item Name</th>
-                  <th>Category</th>
-                  <th>Unit</th>
-                  <th>Usage</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
+                  <td colSpan={7} style={{ textAlign: "center", padding: "24px 12px", color: "var(--text-muted)", fontSize: "0.85rem" }}>
+                    No entries found. Add a merge/alias name, new item, or new party above.
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {customItems.map(ci => {
-                  const isEditing = editingItemId === ci.id;
-                  const isPending = ci.status === "pending";
-                  return (
-                    <tr key={ci.id}>
-                      <td style={{ fontWeight: 700 }}>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editItemForm.name}
-                            onChange={e => setEditItemForm(p => ({ ...p, name: e.target.value }))}
-                          />
-                        ) : (
-                          ci.name
-                        )}
-                      </td>
-                      <td>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            list="names-page-item-cats"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editItemForm.category}
-                            onChange={e => setEditItemForm(p => ({ ...p, category: e.target.value }))}
-                          />
-                        ) : (
-                          ci.category || "General"
-                        )}
-                      </td>
-                      <td>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editItemForm.unit}
-                            onChange={e => setEditItemForm(p => ({ ...p, unit: e.target.value }))}
-                          />
-                        ) : (
-                          ci.unit || "Pcs"
-                        )}
-                      </td>
-                      <td>{ci.usageCount || 0} rows ({ci.totalQty || 0} qty)</td>
-                      <td>
-                        {isPending ? (
-                          <span className="badge" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#d97706" }}>
-                            Pending Admin Merge
+              ) : (
+                unifiedRows.map((row, idx) => {
+                  const isEditing = editingKey === row.rowKey;
+
+                  if (row.kind === "alias") {
+                    const al = row.data;
+                    return (
+                      <tr key={row.rowKey}>
+                        <td style={{ color: "var(--text-muted)" }}>{idx + 1}</td>
+                        <td>
+                          <span className="badge" style={{ background: "rgba(56, 189, 248, 0.14)", color: "#0284c7" }}>
+                            Merge / Alias
                           </span>
-                        ) : (
-                          <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
-                            {ci.status} → {ci.mergedIntoItemName || ci.name}
+                        </td>
+                        <td style={{ fontWeight: 700, color: "var(--primary)" }}>
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              className="form-control form-control-sm"
+                              style={FIELD_STYLE}
+                              placeholder="Alias (e.g. Tarzan)"
+                              value={editAliasForm.aliasName}
+                              onChange={e => setEditAliasForm(p => ({ ...p, aliasName: e.target.value }))}
+                            />
+                          ) : (
+                            al.displayName
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <CustomSelect
+                              value={editAliasForm.canonicalItemName}
+                              onChange={val => setEditAliasForm(p => ({ ...p, canonicalItemName: val || "" }))}
+                              options={allItemsOptions}
+                              searchable={true}
+                              portal={true}
+                              size="md"
+                              style={{ height: "34px" }}
+                            />
+                          ) : (
+                            <span>
+                              <strong>{al.canonicalItemName}</strong>
+                              <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginLeft: "6px" }}>
+                                (Alias: {al.aliasName})
+                              </span>
+                            </span>
+                          )}
+                        </td>
+                        <td>{al.category || "—"}</td>
+                        <td>
+                          <span className="badge" style={{ background: "rgba(16, 185, 129, 0.14)", color: "#10b981" }}>
+                            Synced (Old + Current + Future)
                           </span>
-                        )}
-                      </td>
-                      <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                        {isPending && onUpdateCustomItem ? (
-                          isEditing ? (
+                        </td>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          {isEditing ? (
                             <div style={{ display: "inline-flex", gap: "6px" }}>
                               <button
                                 type="button"
                                 className="btn btn-sm btn-primary"
                                 disabled={busy}
                                 onClick={async () => {
+                                  const cleanAlias = extractAliasPart(editAliasForm.aliasName, editAliasForm.canonicalItemName);
                                   const ok = await runAction(
-                                    () => onUpdateCustomItem(ci.id, {
-                                      name: editItemForm.name.trim(),
-                                      category: editItemForm.category.trim() || "General",
-                                      unit: editItemForm.unit.trim() || "Pcs"
-                                    }),
-                                    `Updated item "${editItemForm.name.trim()}".`
+                                    () =>
+                                      onUpdateItemAlias(al.id, {
+                                        canonicalItemName: editAliasForm.canonicalItemName,
+                                        aliasName: cleanAlias || editAliasForm.aliasName.trim()
+                                      }),
+                                    res => `Updated alias to "${res.alias?.displayName || editAliasForm.aliasName}".`
                                   );
-                                  if (ok) setEditingItemId(null);
+                                  if (ok) setEditingKey(null);
                                 }}
                               >
                                 Save
                               </button>
-                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingItemId(null)}>
+                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingKey(null)}>
                                 Cancel
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-secondary"
-                              onClick={() => {
-                                setEditingItemId(ci.id);
-                                setEditItemForm({ name: ci.name, category: ci.category || "", unit: ci.unit || "Pcs" });
-                              }}
-                            >
-                              <Edit3 size={13} /> Edit
-                            </button>
-                          )
-                        ) : (
-                          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Locked</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                            <div style={{ display: "inline-flex", gap: "6px" }}>
+                              {onUpdateItemAlias && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  onClick={() => {
+                                    setEditingKey(row.rowKey);
+                                    setEditAliasForm({ canonicalItemName: al.canonicalItemName, aliasName: al.aliasName });
+                                  }}
+                                >
+                                  <Edit3 size={13} /> Edit
+                                </button>
+                              )}
+                              {onDeleteItemAlias && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  style={{ color: "#ef4444" }}
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    if (!window.confirm(`Delete alias "${al.displayName}"?`)) return;
+                                    await runAction(() => onDeleteItemAlias(al.id), `Removed alias "${al.displayName}".`);
+                                  }}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  }
 
-      {/* 3. NEW PARTIES ADDED IN RETURN */}
-      <div className="glass-panel" style={{ padding: "20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-        <div>
-          <h4 style={{ margin: "0 0 4px 0", fontSize: "1.02rem", display: "flex", alignItems: "center", gap: "8px" }}>
-            <UserPlus size={17} style={{ color: "#10b981" }} />
-            <span>New Parties Added ({customParties.length})</span>
-          </h4>
-          <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
-            New parties added in Return can be edited here while pending Admin merge.
-          </span>
-        </div>
+                  if (row.kind === "item") {
+                    const ci = row.data;
+                    const isPending = ci.status === "pending";
+                    return (
+                      <tr key={row.rowKey}>
+                        <td style={{ color: "var(--text-muted)" }}>{idx + 1}</td>
+                        <td>
+                          <span className="badge" style={{ background: "rgba(139, 92, 246, 0.14)", color: "#7c3aed" }}>
+                            New Item
+                          </span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              className="form-control form-control-sm"
+                              style={FIELD_STYLE}
+                              value={editItemForm.name}
+                              onChange={e => setEditItemForm(p => ({ ...p, name: e.target.value }))}
+                            />
+                          ) : (
+                            ci.name
+                          )}
+                        </td>
+                        <td>
+                          {ci.mergedIntoItemName ? (
+                            <span>→ <strong>{ci.mergedIntoItemName}</strong></span>
+                          ) : (
+                            <span style={{ color: "var(--text-muted)" }}>—</span>
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <div style={{ display: "flex", gap: "6px" }}>
+                              <input
+                                type="text"
+                                list="names-page-item-cats"
+                                className="form-control form-control-sm"
+                                style={{ ...FIELD_STYLE, minWidth: "110px" }}
+                                value={editItemForm.category}
+                                onChange={e => setEditItemForm(p => ({ ...p, category: e.target.value }))}
+                              />
+                              <input
+                                type="text"
+                                className="form-control form-control-sm"
+                                style={{ ...FIELD_STYLE, width: "70px" }}
+                                value={editItemForm.unit}
+                                onChange={e => setEditItemForm(p => ({ ...p, unit: e.target.value }))}
+                              />
+                            </div>
+                          ) : (
+                            `${ci.category || "General"} • ${ci.unit || "Pcs"} (${ci.usageCount || 0} rows / ${ci.totalQty || 0} qty)`
+                          )}
+                        </td>
+                        <td>
+                          {isPending ? (
+                            <span className="badge" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#d97706" }}>
+                              Pending Admin Merge
+                            </span>
+                          ) : (
+                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
+                              {ci.status} → {ci.mergedIntoItemName || ci.name}
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                          {isPending && onUpdateCustomItem ? (
+                            isEditing ? (
+                              <div style={{ display: "inline-flex", gap: "6px" }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    const ok = await runAction(
+                                      () =>
+                                        onUpdateCustomItem(ci.id, {
+                                          name: editItemForm.name.trim(),
+                                          category: editItemForm.category.trim() || "General",
+                                          unit: editItemForm.unit.trim() || "Pcs"
+                                        }),
+                                      `Updated item "${editItemForm.name.trim()}".`
+                                    );
+                                    if (ok) setEditingKey(null);
+                                  }}
+                                >
+                                  Save
+                                </button>
+                                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingKey(null)}>
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                onClick={() => {
+                                  setEditingKey(row.rowKey);
+                                  setEditItemForm({ name: ci.name, category: ci.category || "", unit: ci.unit || "Pcs" });
+                                }}
+                              >
+                                <Edit3 size={13} /> Edit
+                              </button>
+                            )
+                          ) : (
+                            <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Locked</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  }
 
-        {onAddCustomParty && (
-          <form
-            onSubmit={async e => {
-              e.preventDefault();
-              if (!partyForm.name.trim()) {
-                setStatusMsg({ type: "error", text: "Enter new Party Name." });
-                return;
-              }
-              const ok = await runAction(
-                () => onAddCustomParty({
-                  name: partyForm.name.trim(),
-                  city: partyForm.city.trim(),
-                  state: partyForm.state.trim(),
-                  phone: partyForm.phone.trim()
-                }),
-                res => res.message || `Added new party "${res.resolvedName || partyForm.name.trim()}".`
-              );
-              if (ok) setPartyForm({ name: "", city: "", state: "", phone: "" });
-            }}
-            style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1fr 1fr auto", gap: "10px", alignItems: "end" }}
-          >
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>New Party Name *</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Enter party name..."
-                value={partyForm.name}
-                onChange={e => setPartyForm(p => ({ ...p, name: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>City</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Optional"
-                value={partyForm.city}
-                onChange={e => setPartyForm(p => ({ ...p, city: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>State</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Optional"
-                value={partyForm.state}
-                onChange={e => setPartyForm(p => ({ ...p, state: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="form-label" style={LABEL_STYLE}>Phone</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                style={FIELD_STYLE}
-                placeholder="Optional"
-                value={partyForm.phone}
-                onChange={e => setPartyForm(p => ({ ...p, phone: e.target.value }))}
-              />
-            </div>
-            <button type="submit" className="btn btn-sm btn-primary" disabled={busy} style={{ height: "34px", whiteSpace: "nowrap" }}>
-              <Plus size={14} /> Add New Party
-            </button>
-          </form>
-        )}
-
-        {customParties.length === 0 ? (
-          <div style={{ fontSize: "0.84rem", color: "var(--text-muted)" }}>No new parties added yet.</div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="table table-sm align-middle mb-0">
-              <thead>
-                <tr>
-                  <th>Party Name</th>
-                  <th>City</th>
-                  <th>State</th>
-                  <th>Phone</th>
-                  <th>Batches</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {customParties.map(cp => {
-                  const isEditing = editingPartyId === cp.id;
+                  const cp = row.data;
                   const isPending = cp.status === "pending";
                   return (
-                    <tr key={cp.id}>
+                    <tr key={row.rowKey}>
+                      <td style={{ color: "var(--text-muted)" }}>{idx + 1}</td>
+                      <td>
+                        <span className="badge" style={{ background: "rgba(16, 185, 129, 0.14)", color: "#059669" }}>
+                          New Party
+                        </span>
+                      </td>
                       <td style={{ fontWeight: 700 }}>
                         {isEditing ? (
                           <input
@@ -686,45 +802,44 @@ export default function ReturnNamesManagerView({
                         )}
                       </td>
                       <td>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editPartyForm.city}
-                            onChange={e => setEditPartyForm(p => ({ ...p, city: e.target.value }))}
-                          />
+                        {cp.mergedIntoPartyName ? (
+                          <span>→ <strong>{cp.mergedIntoPartyName}</strong></span>
                         ) : (
-                          cp.city || "—"
+                          <span style={{ color: "var(--text-muted)" }}>—</span>
                         )}
                       </td>
                       <td>
                         {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editPartyForm.state}
-                            onChange={e => setEditPartyForm(p => ({ ...p, state: e.target.value }))}
-                          />
+                          <div style={{ display: "flex", gap: "6px" }}>
+                            <input
+                              type="text"
+                              className="form-control form-control-sm"
+                              style={{ ...FIELD_STYLE, minWidth: "90px" }}
+                              placeholder="City"
+                              value={editPartyForm.city}
+                              onChange={e => setEditPartyForm(p => ({ ...p, city: e.target.value }))}
+                            />
+                            <input
+                              type="text"
+                              className="form-control form-control-sm"
+                              style={{ ...FIELD_STYLE, minWidth: "80px" }}
+                              placeholder="State"
+                              value={editPartyForm.state}
+                              onChange={e => setEditPartyForm(p => ({ ...p, state: e.target.value }))}
+                            />
+                            <input
+                              type="text"
+                              className="form-control form-control-sm"
+                              style={{ ...FIELD_STYLE, minWidth: "95px" }}
+                              placeholder="Phone"
+                              value={editPartyForm.phone}
+                              onChange={e => setEditPartyForm(p => ({ ...p, phone: e.target.value }))}
+                            />
+                          </div>
                         ) : (
-                          cp.state || "—"
+                          [cp.city, cp.state, cp.phone].filter(Boolean).join(" • ") || `${cp.usageCount || 0} batches`
                         )}
                       </td>
-                      <td>
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            style={FIELD_STYLE}
-                            value={editPartyForm.phone}
-                            onChange={e => setEditPartyForm(p => ({ ...p, phone: e.target.value }))}
-                          />
-                        ) : (
-                          cp.phone || "—"
-                        )}
-                      </td>
-                      <td>{cp.usageCount || 0}</td>
                       <td>
                         {isPending ? (
                           <span className="badge" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#d97706" }}>
@@ -746,20 +861,21 @@ export default function ReturnNamesManagerView({
                                 disabled={busy}
                                 onClick={async () => {
                                   const ok = await runAction(
-                                    () => onUpdateCustomParty(cp.id, {
-                                      name: editPartyForm.name.trim(),
-                                      city: editPartyForm.city.trim(),
-                                      state: editPartyForm.state.trim(),
-                                      phone: editPartyForm.phone.trim()
-                                    }),
+                                    () =>
+                                      onUpdateCustomParty(cp.id, {
+                                        name: editPartyForm.name.trim(),
+                                        city: editPartyForm.city.trim(),
+                                        state: editPartyForm.state.trim(),
+                                        phone: editPartyForm.phone.trim()
+                                      }),
                                     `Updated party "${editPartyForm.name.trim()}".`
                                   );
-                                  if (ok) setEditingPartyId(null);
+                                  if (ok) setEditingKey(null);
                                 }}
                               >
                                 Save
                               </button>
-                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingPartyId(null)}>
+                              <button type="button" className="btn btn-sm btn-secondary" onClick={() => setEditingKey(null)}>
                                 Cancel
                               </button>
                             </div>
@@ -768,7 +884,7 @@ export default function ReturnNamesManagerView({
                               type="button"
                               className="btn btn-sm btn-secondary"
                               onClick={() => {
-                                setEditingPartyId(cp.id);
+                                setEditingKey(row.rowKey);
                                 setEditPartyForm({
                                   name: cp.name,
                                   city: cp.city || "",
@@ -786,11 +902,11 @@ export default function ReturnNamesManagerView({
                       </td>
                     </tr>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
