@@ -51,15 +51,11 @@ export default function RejectionDepartmentView({
   }, [masters?.aliases]);
 
   const itemOptions = useMemo(() => {
-    const baseOpts = (masters?.items || []).map(it => ({
-      value: it.name,
-      label: it.isCustomPending ? `${it.name} (New)` : it.name,
-      sublabel: it.isCustomPending
-        ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
-        : it.category
-        ? `Category: ${it.category}`
-        : "FG Item"
-    }));
+    const canonicalWithAliasSet = new Set(
+      (masters?.aliases || [])
+        .map(al => String(al.canonicalItemName || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
     const aliasOpts = (masters?.aliases || []).map(al => {
       const disp = al.displayName || (al.aliasName ? `${al.aliasName}/${al.canonicalItemName}` : al.canonicalItemName);
       return {
@@ -68,6 +64,17 @@ export default function RejectionDepartmentView({
         sublabel: `Return Alias → ${al.canonicalItemName}${al.category ? ` • ${al.category}` : ""}`
       };
     });
+    const baseOpts = (masters?.items || [])
+      .filter(it => !canonicalWithAliasSet.has(String(it.name || "").trim().toLowerCase()))
+      .map(it => ({
+        value: it.name,
+        label: it.isCustomPending ? `${it.name} (New)` : it.name,
+        sublabel: it.isCustomPending
+          ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
+          : it.category
+          ? `Category: ${it.category}`
+          : "FG Item"
+      }));
     return [...aliasOpts, ...baseOpts];
   }, [masters?.items, masters?.aliases]);
 

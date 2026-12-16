@@ -218,9 +218,11 @@ export default function CustomSelect({
     if (!isOpen) {
       if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
         e.preventDefault();
+        e.stopPropagation();
         handleToggle();
       } else if (e.key === "Tab" && !e.shiftKey && onTabNext) {
         e.preventDefault();
+        e.stopPropagation();
         onTabNext();
       } else if (
         openOnType &&
@@ -231,6 +233,7 @@ export default function CustomSelect({
         !e.altKey
       ) {
         e.preventDefault();
+        e.stopPropagation();
         openMenuWithQuery(e.key);
       }
       return;
@@ -239,14 +242,17 @@ export default function CustomSelect({
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
+        e.stopPropagation();
         setHighlightedIndex(prev => (prev < filteredOptions.length - 1 ? prev + 1 : 0));
         break;
       case "ArrowUp":
         e.preventDefault();
+        e.stopPropagation();
         setHighlightedIndex(prev => (prev > 0 ? prev - 1 : filteredOptions.length - 1));
         break;
       case "Enter": {
         e.preventDefault();
+        e.stopPropagation();
         if (filteredOptions.length > 0) {
           const idx = highlightedIndex >= 0 && highlightedIndex < filteredOptions.length ? highlightedIndex : 0;
           const target = filteredOptions[idx];
@@ -260,11 +266,13 @@ export default function CustomSelect({
       }
       case "Escape":
         e.preventDefault();
+        e.stopPropagation();
         handleClose();
         break;
       case "Tab": {
         if (selectOnTab && !e.shiftKey) {
           e.preventDefault();
+          e.stopPropagation();
           if (filteredOptions.length > 0) {
             const idx = highlightedIndex >= 0 && highlightedIndex < filteredOptions.length ? highlightedIndex : 0;
             const target = filteredOptions[idx];

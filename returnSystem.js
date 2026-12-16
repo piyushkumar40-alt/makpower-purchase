@@ -119,17 +119,24 @@ function cleanReturnItemCategory(category, itemName = "") {
   return str;
 }
 
+function extractAliasPart(rawAliasOrDisplay, canonicalName) {
+  const cleanCanonical = String(canonicalName || "").trim();
+  let cleanAlias = String(rawAliasOrDisplay || "").trim();
+  if (!cleanAlias) return "";
+  if (cleanCanonical) {
+    const suffix = `/${cleanCanonical}`;
+    if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
+      cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
+    }
+  }
+  return cleanAlias.replace(/\/+$/, "").trim();
+}
+
 function formatAliasDisplayName(aliasName, canonicalName) {
   const cleanCanonical = String(canonicalName || "").trim();
-  let cleanAlias = String(aliasName || "").trim();
+  const cleanAlias = extractAliasPart(aliasName, cleanCanonical);
   if (!cleanAlias) return cleanCanonical;
   if (!cleanCanonical) return cleanAlias;
-  const suffix = `/${cleanCanonical}`;
-  if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
-    cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
-  }
-  cleanAlias = cleanAlias.replace(/\/+$/, "").trim();
-  if (!cleanAlias) return cleanCanonical;
   return `${cleanAlias}/${cleanCanonical}`;
 }
 
@@ -915,13 +922,13 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     let matchedItem = itemMap.get(rawItemName.toLowerCase());
     if (matchedItem) {
       if (rawAlias) {
-        const disp = formatAliasDisplayName(rawAlias, matchedItem.name);
-        const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : rawAlias;
+        const cleanAlias = extractAliasPart(rawAlias, matchedItem.name);
+        const disp = formatAliasDisplayName(cleanAlias, matchedItem.name);
         return { matchedItem, aliasName: cleanAlias, displayItemName: disp };
       }
       if (rawDisplay && rawDisplay.toLowerCase() !== matchedItem.name.toLowerCase()) {
-        const disp = formatAliasDisplayName(rawDisplay, matchedItem.name);
-        const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+        const cleanAlias = extractAliasPart(rawDisplay, matchedItem.name);
+        const disp = formatAliasDisplayName(cleanAlias, matchedItem.name);
         return { matchedItem, aliasName: cleanAlias, displayItemName: disp };
       }
       return { matchedItem, aliasName: "", displayItemName: matchedItem.name };
@@ -937,18 +944,26 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       }
     }
 
-    // 3. Check inline "Alias/Canonical" string (e.g. "Tarzan/Dc104")
+    // 3. Check inline "Alias/Canonical" string (including canonical names containing "/")
     if (rawItemName.includes("/")) {
-      const slashIdx = rawItemName.lastIndexOf("/");
-      const aliasPart = rawItemName.slice(0, slashIdx).trim();
-      const canonicalPart = rawItemName.slice(slashIdx + 1).trim();
-      const canonicalMatch = itemMap.get(canonicalPart.toLowerCase());
-      if (canonicalMatch && aliasPart) {
-        return {
-          matchedItem: canonicalMatch,
-          aliasName: aliasPart,
-          displayItemName: formatAliasDisplayName(aliasPart, canonicalMatch.name)
-        };
+      const lowerRaw = rawItemName.toLowerCase();
+      let bestMatch = null;
+      for (const [canonLower, itObj] of itemMap.entries()) {
+        if (lowerRaw.endsWith(`/${canonLower}`)) {
+          if (!bestMatch || canonLower.length > bestMatch.name.length) {
+            bestMatch = itObj;
+          }
+        }
+      }
+      if (bestMatch) {
+        const aliasPart = extractAliasPart(rawItemName, bestMatch.name);
+        if (aliasPart) {
+          return {
+            matchedItem: bestMatch,
+            aliasName: aliasPart,
+            displayItemName: formatAliasDisplayName(aliasPart, bestMatch.name)
+          };
+        }
       }
     }
 
@@ -2917,6 +2932,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
              WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($4))`,
             [cleanName, category, new Date().toISOString(), cur.name]
           );
+          await client.query(
+            `UPDATE return_item_aliases SET
+              "canonicalItemName" = $1,
+              "displayName" = TRIM("aliasName") || '/' || $1,
+              "category" = $2
+             WHERE LOWER(TRIM("canonicalItemName")) = LOWER(TRIM($3))`,
+            [cleanName, category, cur.name]
+          );
           await client.query("COMMIT");
         } catch (txErr) {
           await client.query("ROLLBACK").catch(() => {});
@@ -2949,6 +2972,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           }
           return it;
         });
+        data.returnItemAliases = (data.returnItemAliases || []).map(al => {
+          if (String(al.canonicalItemName || "").trim().toLowerCase() === oldLower) {
+            return {
+              ...al,
+              canonicalItemName: cleanName,
+              displayName: formatAliasDisplayName(al.aliasName, cleanName),
+              category
+            };
+          }
+          return al;
+        });
         writeLocalJson(data);
       }
 
@@ -2964,6 +2998,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     try {
       const rawCanonical = String(req.body?.canonicalItemName || "").trim();
       const rawAlias = String(req.body?.aliasName || "").trim();
+      const propagateAll = req.body?.propagateAll !== false;
       if (!rawCanonical || !rawAlias) {
         return res.status(400).json({ success: false, error: "Existing Item Name and Different/Alias Name are required." });
       }
@@ -2973,8 +3008,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return res.status(400).json({ success: false, error: `Item "${rawCanonical}" was not found.` });
       }
 
-      const displayName = formatAliasDisplayName(rawAlias, matched.name);
-      const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+      const cleanAlias = extractAliasPart(rawAlias, matched.name);
+      const displayName = formatAliasDisplayName(cleanAlias, matched.name);
       if (!cleanAlias) {
         return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
       }
@@ -2984,9 +3019,32 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           a.aliasName.toLowerCase() === cleanAlias.toLowerCase()
       );
       if (existing) {
+        if (propagateAll) {
+          const now = new Date().toISOString();
+          if (isPg()) {
+            await getPool().query(
+              `UPDATE return_batch_items SET
+                "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "updatedAt" = $4
+               WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($1))
+                 AND COALESCE(TRIM("aliasName"), '') = ''`,
+              [matched.name, cleanAlias, displayName, now]
+            );
+          } else {
+            const data = readLocalJson();
+            ensureLocalReturnData(data);
+            data.returnBatchItems = (data.returnBatchItems || []).map(it =>
+              String(it.itemName || "").trim().toLowerCase() === matched.name.toLowerCase() && !String(it.aliasName || "").trim()
+                ? { ...it, itemName: matched.name, aliasName: cleanAlias, displayItemName: displayName, updatedAt: now }
+                : it
+            );
+            writeLocalJson(data);
+          }
+          broadcastReturnEvent({ action: "ITEM_ALIAS_PROPAGATED", displayName });
+        }
         return res.json({ success: true, alreadyExists: true, alias: existing });
       }
 
+      const now = new Date().toISOString();
       const aliasRow = {
         id: `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
         aliasName: cleanAlias,
@@ -2995,7 +3053,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         category: matched.category || "",
         createdById: req.returnUser.id,
         createdByName: req.returnUser.name,
-        createdAt: new Date().toISOString()
+        createdAt: now
       };
 
       if (isPg()) {
@@ -3007,10 +3065,26 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             aliasRow.category, aliasRow.createdById, aliasRow.createdByName, aliasRow.createdAt
           ]
         );
+        if (propagateAll) {
+          await getPool().query(
+            `UPDATE return_batch_items SET
+              "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "updatedAt" = $4
+             WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($1))
+               AND COALESCE(TRIM("aliasName"), '') = ''`,
+            [matched.name, cleanAlias, displayName, now]
+          );
+        }
       } else {
         const data = readLocalJson();
         ensureLocalReturnData(data);
         data.returnItemAliases.push(aliasRow);
+        if (propagateAll) {
+          data.returnBatchItems = (data.returnBatchItems || []).map(it =>
+            String(it.itemName || "").trim().toLowerCase() === matched.name.toLowerCase() && !String(it.aliasName || "").trim()
+              ? { ...it, itemName: matched.name, aliasName: cleanAlias, displayItemName: displayName, updatedAt: now }
+              : it
+          );
+        }
         writeLocalJson(data);
       }
 
@@ -3052,8 +3126,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             return res.status(400).json({ success: false, error: `Item "${targetCanonicalInput}" was not found.` });
           }
 
-          const displayName = formatAliasDisplayName(rawAlias, matched.name);
-          const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+          const cleanAlias = extractAliasPart(rawAlias, matched.name);
+          const displayName = formatAliasDisplayName(cleanAlias, matched.name);
           if (!cleanAlias) {
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
@@ -3072,8 +3146,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
               "itemName" = $1, "aliasName" = $2, "displayItemName" = $3,
               "category" = COALESCE(NULLIF($4, ''), "category"),
               "updatedAt" = $5
-             WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($6))
-               AND LOWER(TRIM(COALESCE("aliasName", ''))) = LOWER(TRIM($7))`,
+             WHERE (LOWER(TRIM("itemName")) = LOWER(TRIM($6)) AND LOWER(TRIM(COALESCE("aliasName", ''))) = LOWER(TRIM($7)))
+                OR (LOWER(TRIM("itemName")) = LOWER(TRIM($1)) AND COALESCE(TRIM("aliasName"), '') = '')`,
             [
               matched.name, cleanAlias, displayName, matched.category || "", new Date().toISOString(),
               cur.canonicalItemName, cur.aliasName
@@ -3097,14 +3171,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         if (!matched) {
           return res.status(400).json({ success: false, error: `Item "${targetCanonicalInput}" was not found.` });
         }
-        const displayName = formatAliasDisplayName(rawAlias, matched.name);
-        const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+        const cleanAlias = extractAliasPart(rawAlias, matched.name);
+        const displayName = formatAliasDisplayName(cleanAlias, matched.name);
         if (!cleanAlias) {
           return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
         }
 
         const oldCanonicalLower = String(cur.canonicalItemName || "").trim().toLowerCase();
         const oldAliasLower = String(cur.aliasName || "").trim().toLowerCase();
+        const nextCanonicalLower = matched.name.toLowerCase();
         updatedAlias = {
           ...cur,
           aliasName: cleanAlias,
@@ -3116,9 +3191,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
 
         const now = new Date().toISOString();
         data.returnBatchItems = (data.returnBatchItems || []).map(it => {
+          const itNameLower = String(it.itemName || "").trim().toLowerCase();
+          const itAliasLower = String(it.aliasName || "").trim().toLowerCase();
           if (
-            String(it.itemName || "").trim().toLowerCase() === oldCanonicalLower &&
-            String(it.aliasName || "").trim().toLowerCase() === oldAliasLower
+            (itNameLower === oldCanonicalLower && itAliasLower === oldAliasLower) ||
+            (itNameLower === nextCanonicalLower && !itAliasLower)
           ) {
             return {
               ...it,
@@ -3146,11 +3223,47 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     try {
       const { id } = req.params;
       if (isPg()) {
-        await getPool().query(`DELETE FROM return_item_aliases WHERE "id" = $1`, [id]);
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const curRes = await client.query(`SELECT * FROM return_item_aliases WHERE "id" = $1`, [id]);
+          const cur = curRes.rows[0];
+          await client.query(`DELETE FROM return_item_aliases WHERE "id" = $1`, [id]);
+          if (cur) {
+            await client.query(
+              `UPDATE return_batch_items SET
+                "aliasName" = '', "displayItemName" = "itemName", "updatedAt" = $1
+               WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($2))
+                 AND LOWER(TRIM(COALESCE("aliasName", ''))) = LOWER(TRIM($3))`,
+              [new Date().toISOString(), cur.canonicalItemName, cur.aliasName]
+            );
+          }
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
       } else {
         const data = readLocalJson();
         ensureLocalReturnData(data);
+        const cur = (data.returnItemAliases || []).find(a => a.id === id);
         data.returnItemAliases = (data.returnItemAliases || []).filter(a => a.id !== id);
+        if (cur) {
+          const now = new Date().toISOString();
+          const cLower = String(cur.canonicalItemName || "").trim().toLowerCase();
+          const aLower = String(cur.aliasName || "").trim().toLowerCase();
+          data.returnBatchItems = (data.returnBatchItems || []).map(it => {
+            if (
+              String(it.itemName || "").trim().toLowerCase() === cLower &&
+              String(it.aliasName || "").trim().toLowerCase() === aLower
+            ) {
+              return { ...it, aliasName: "", displayItemName: it.itemName, updatedAt: now };
+            }
+            return it;
+          });
+        }
         writeLocalJson(data);
       }
       broadcastReturnEvent({ action: "ITEM_ALIAS_DELETED", aliasId: id });

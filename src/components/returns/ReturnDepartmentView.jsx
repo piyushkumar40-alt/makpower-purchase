@@ -29,17 +29,24 @@ function createEmptyHeader() {
   };
 }
 
+function extractAliasPart(rawAliasOrDisplay, canonicalName) {
+  const cleanCanonical = String(canonicalName || "").trim();
+  let cleanAlias = String(rawAliasOrDisplay || "").trim();
+  if (!cleanAlias) return "";
+  if (cleanCanonical) {
+    const suffix = `/${cleanCanonical}`;
+    if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
+      cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
+    }
+  }
+  return cleanAlias.replace(/\/+$/, "").trim();
+}
+
 function formatAliasDisplayName(aliasName, canonicalName) {
   const cleanCanonical = String(canonicalName || "").trim();
-  let cleanAlias = String(aliasName || "").trim();
+  const cleanAlias = extractAliasPart(aliasName, cleanCanonical);
   if (!cleanAlias) return cleanCanonical;
   if (!cleanCanonical) return cleanAlias;
-  const suffix = `/${cleanCanonical}`;
-  if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
-    cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
-  }
-  cleanAlias = cleanAlias.replace(/\/+$/, "").trim();
-  if (!cleanAlias) return cleanCanonical;
   return `${cleanAlias}/${cleanCanonical}`;
 }
 
@@ -163,6 +170,8 @@ export default function ReturnDepartmentView({
   const selectAllCheckboxRef = useRef(null);
   const itemSelectTriggerRef = useRef(null);
   const qtyInputRef = useRef(null);
+  const lastQuickAddRef = useRef({ value: "", ts: 0 });
+  const prevAliasesRef = useRef(masters?.aliases || []);
   const conditionGroupRef = useRef(null);
   const remarksInputRef = useRef(null);
   const [conditionFocused, setConditionFocused] = useState(false);
@@ -225,15 +234,11 @@ export default function ReturnDepartmentView({
   }, [masters?.aliases]);
 
   const itemOptions = useMemo(() => {
-    const baseOpts = (masters?.items || []).map(it => ({
-      value: it.name,
-      label: it.isCustomPending ? `${it.name} (New)` : it.name,
-      sublabel: it.isCustomPending
-        ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
-        : it.category
-        ? `Category: ${it.category}`
-        : "FG Item"
-    }));
+    const canonicalWithAliasSet = new Set(
+      (masters?.aliases || [])
+        .map(al => String(al.canonicalItemName || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
     const aliasOpts = (masters?.aliases || []).map(al => {
       const disp = formatAliasDisplayName(al.aliasName, al.canonicalItemName);
       return {
@@ -242,6 +247,17 @@ export default function ReturnDepartmentView({
         sublabel: `Return Alias → ${al.canonicalItemName}${al.category ? ` • ${al.category}` : ""}`
       };
     });
+    const baseOpts = (masters?.items || [])
+      .filter(it => !canonicalWithAliasSet.has(String(it.name || "").trim().toLowerCase()))
+      .map(it => ({
+        value: it.name,
+        label: it.isCustomPending ? `${it.name} (New)` : it.name,
+        sublabel: it.isCustomPending
+          ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
+          : it.category
+          ? `Category: ${it.category}`
+          : "FG Item"
+      }));
     return [...aliasOpts, ...baseOpts];
   }, [masters?.items, masters?.aliases]);
 
@@ -467,9 +483,8 @@ export default function ReturnDepartmentView({
     const cleanVal = String(rawName || "").trim();
     const matchedDirect = itemsLookup.get(cleanVal.toLowerCase());
     if (matchedDirect) {
-      const cleanAlias = String(rawAlias || "").trim();
-      const disp = cleanAlias ? formatAliasDisplayName(cleanAlias, matchedDirect.name) : matchedDirect.name;
-      const normalizedAlias = cleanAlias && disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+      const normalizedAlias = extractAliasPart(rawAlias, matchedDirect.name);
+      const disp = normalizedAlias ? formatAliasDisplayName(normalizedAlias, matchedDirect.name) : matchedDirect.name;
       return {
         canonicalItem: matchedDirect,
         aliasName: normalizedAlias,
@@ -481,8 +496,8 @@ export default function ReturnDepartmentView({
       const canonical = itemsLookup.get(String(matchedAlias.canonicalItemName || "").toLowerCase());
       if (canonical) {
         const effectiveAlias = String(rawAlias || matchedAlias.aliasName || "").trim();
-        const disp = effectiveAlias ? formatAliasDisplayName(effectiveAlias, canonical.name) : canonical.name;
-        const normalizedAlias = effectiveAlias && disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+        const normalizedAlias = extractAliasPart(effectiveAlias, canonical.name);
+        const disp = normalizedAlias ? formatAliasDisplayName(normalizedAlias, canonical.name) : canonical.name;
         return {
           canonicalItem: canonical,
           aliasName: normalizedAlias,
@@ -553,7 +568,80 @@ export default function ReturnDepartmentView({
     return true;
   };
 
+  const syncAliasAcrossCurrentDraft = (canonicalName, oldAlias, newAlias) => {
+    const canonLower = String(canonicalName || "").trim().toLowerCase();
+    if (!canonLower) return;
+    const oldCleanLower = extractAliasPart(oldAlias, canonicalName).toLowerCase();
+    const cleanNew = extractAliasPart(newAlias, canonicalName);
+    const shouldMatchBlank = Boolean(cleanNew) && !oldCleanLower;
+
+    const applyToRow = (r) => {
+      if (!r || String(r.itemName || "").trim().toLowerCase() !== canonLower) return r;
+      const rowAliasClean = extractAliasPart(r.aliasName || "", r.itemName);
+      const rowAliasLower = rowAliasClean.toLowerCase();
+      const matches = oldCleanLower
+        ? rowAliasLower === oldCleanLower || (!rowAliasLower && Boolean(cleanNew))
+        : !rowAliasLower || shouldMatchBlank;
+      if (!matches) return r;
+      const nextDisplay = cleanNew ? formatAliasDisplayName(cleanNew, r.itemName) : r.itemName;
+      return {
+        ...r,
+        aliasName: cleanNew,
+        displayItemName: nextDisplay
+      };
+    };
+
+    setDraftItems(prev => prev.map(r => (r.locked ? r : applyToRow(r))));
+    setItemInput(prev => {
+      if (String(prev.itemName || "").trim().toLowerCase() !== canonLower) return prev;
+      const nextRow = applyToRow(prev);
+      return nextRow === prev ? prev : nextRow;
+    });
+  };
+
+  useEffect(() => {
+    const prevList = prevAliasesRef.current || [];
+    const nextList = masters?.aliases || [];
+    const prevById = new Map(prevList.map(a => [a.id, a]));
+    const nextById = new Map(nextList.map(a => [a.id, a]));
+
+    for (const nextAl of nextList) {
+      const prevAl = prevById.get(nextAl.id);
+      if (!prevAl) {
+        syncAliasAcrossCurrentDraft(nextAl.canonicalItemName, "", nextAl.aliasName);
+      } else if (
+        prevAl.aliasName !== nextAl.aliasName ||
+        String(prevAl.canonicalItemName || "").toLowerCase() !== String(nextAl.canonicalItemName || "").toLowerCase()
+      ) {
+        if (String(prevAl.canonicalItemName || "").toLowerCase() === String(nextAl.canonicalItemName || "").toLowerCase()) {
+          syncAliasAcrossCurrentDraft(nextAl.canonicalItemName, prevAl.aliasName, nextAl.aliasName);
+        } else {
+          syncAliasAcrossCurrentDraft(prevAl.canonicalItemName, prevAl.aliasName, "");
+          syncAliasAcrossCurrentDraft(nextAl.canonicalItemName, "", nextAl.aliasName);
+        }
+      }
+    }
+
+    for (const prevAl of prevList) {
+      if (!nextById.has(prevAl.id)) {
+        syncAliasAcrossCurrentDraft(prevAl.canonicalItemName, prevAl.aliasName, "");
+      }
+    }
+
+    prevAliasesRef.current = nextList;
+  }, [masters?.aliases]);
+
   const handleQuickEnterAddWithoutQty = (selectedVal) => {
+    const cleanSelected = String(selectedVal || "").trim();
+    const now = Date.now();
+    if (
+      cleanSelected &&
+      lastQuickAddRef.current.value === cleanSelected.toLowerCase() &&
+      now - lastQuickAddRef.current.ts < 200
+    ) {
+      return;
+    }
+    lastQuickAddRef.current = { value: cleanSelected.toLowerCase(), ts: now };
     setFormError("");
     const resolved = resolveSelectedItemInput(selectedVal, "");
     if (!resolved) {
@@ -611,9 +699,11 @@ export default function ReturnDepartmentView({
         return;
       }
       const matchedItem = itemsLookup.get(aliasCreateForm.canonicalItemName.toLowerCase());
-      const disp = res.alias?.displayName || formatAliasDisplayName(aliasCreateForm.aliasName, aliasCreateForm.canonicalItemName);
-      const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : aliasCreateForm.aliasName.trim();
-      setAliasModalSuccess(`Saved "${disp}" (maps to "${aliasCreateForm.canonicalItemName}").`);
+      const canonical = matchedItem ? matchedItem.name : aliasCreateForm.canonicalItemName;
+      const cleanAlias = extractAliasPart(res.alias?.aliasName || aliasCreateForm.aliasName, canonical);
+      const disp = res.alias?.displayName || formatAliasDisplayName(cleanAlias, canonical);
+      syncAliasAcrossCurrentDraft(canonical, "", cleanAlias);
+      setAliasModalSuccess(`Saved "${disp}" (maps to "${canonical}"). All related items updated.`);
       setAliasCreateForm(prev => ({ ...prev, aliasName: "" }));
       if (selectAfterSave && pageMode === "create") {
         setItemInput(prev => ({
@@ -639,6 +729,7 @@ export default function ReturnDepartmentView({
       setAliasModalError("Existing item and Different/Alias name are required.");
       return;
     }
+    const existingAlias = (masters?.aliases || []).find(a => a.id === id);
     setSavingAliasModal(true);
     try {
       const res = await onUpdateItemAlias(id, {
@@ -649,9 +740,17 @@ export default function ReturnDepartmentView({
         setAliasModalError(res.error || "Failed to update alias.");
         return;
       }
-      const oldDisp = res.alias?.displayName || formatAliasDisplayName(editingAliasForm.aliasName, editingAliasForm.canonicalItemName);
+      const nextCanonical = editingAliasForm.canonicalItemName;
+      const nextAlias = extractAliasPart(res.alias?.aliasName || editingAliasForm.aliasName, nextCanonical);
+      if (existingAlias && String(existingAlias.canonicalItemName || "").toLowerCase() !== String(nextCanonical || "").toLowerCase()) {
+        syncAliasAcrossCurrentDraft(existingAlias.canonicalItemName, existingAlias.aliasName, "");
+        syncAliasAcrossCurrentDraft(nextCanonical, "", nextAlias);
+      } else {
+        syncAliasAcrossCurrentDraft(nextCanonical, existingAlias?.aliasName || "", nextAlias);
+      }
+      const oldDisp = res.alias?.displayName || formatAliasDisplayName(nextAlias, nextCanonical);
       setEditingAliasId(null);
-      setAliasModalSuccess(`Updated alias to "${oldDisp}".`);
+      setAliasModalSuccess(`Updated alias to "${oldDisp}" across all related items.`);
     } finally {
       setSavingAliasModal(false);
     }
@@ -669,32 +768,52 @@ export default function ReturnDepartmentView({
         setAliasModalError(res.error || "Failed to delete alias.");
         return;
       }
-      setAliasModalSuccess(`Removed alias "${al.displayName}".`);
+      syncAliasAcrossCurrentDraft(al.canonicalItemName, al.aliasName, "");
+      setAliasModalSuccess(`Removed alias "${al.displayName}" from all related items.`);
     } finally {
       setSavingAliasModal(false);
     }
   };
 
-  const handleSaveInlineRowAlias = (idx) => {
+  const handleSaveInlineRowAlias = async (idx) => {
     const row = draftItems[idx];
     if (!row || row.locked) {
       setEditingRowAliasIdx(null);
       return;
     }
-    const cleanAlias = String(editingRowAliasValue || "").trim();
-    const nextDisplay = cleanAlias ? formatAliasDisplayName(cleanAlias, row.itemName) : row.itemName;
-    const normalizedAlias = cleanAlias && nextDisplay.includes("/")
-      ? nextDisplay.slice(0, nextDisplay.lastIndexOf("/")).trim()
-      : "";
-    setDraftItems(prev =>
-      prev.map((r, i) =>
-        i === idx
-          ? { ...r, aliasName: normalizedAlias, displayItemName: nextDisplay }
-          : r
-      )
-    );
+    const oldRowAlias = extractAliasPart(row.aliasName || "", row.itemName);
+    const normalizedAlias = extractAliasPart(editingRowAliasValue, row.itemName);
+
+    syncAliasAcrossCurrentDraft(row.itemName, oldRowAlias, normalizedAlias);
     setEditingRowAliasIdx(null);
     setEditingRowAliasValue("");
+
+    const canonLower = String(row.itemName || "").trim().toLowerCase();
+    const matchedAlias =
+      (masters?.aliases || []).find(
+        a =>
+          String(a.canonicalItemName || "").trim().toLowerCase() === canonLower &&
+          (!oldRowAlias || String(a.aliasName || "").trim().toLowerCase() === oldRowAlias.toLowerCase())
+      ) ||
+      (masters?.aliases || []).find(
+        a => String(a.canonicalItemName || "").trim().toLowerCase() === canonLower
+      );
+
+    if (normalizedAlias) {
+      if (matchedAlias && onUpdateItemAlias) {
+        await onUpdateItemAlias(matchedAlias.id, {
+          canonicalItemName: row.itemName,
+          aliasName: normalizedAlias
+        });
+      } else if (onAddItemAlias) {
+        await onAddItemAlias({
+          canonicalItemName: row.itemName,
+          aliasName: normalizedAlias
+        });
+      }
+    } else if (matchedAlias && onDeleteItemAlias) {
+      await onDeleteItemAlias(matchedAlias.id);
+    }
   };
 
   const handleCreateNewPartySubmit = async (e) => {
