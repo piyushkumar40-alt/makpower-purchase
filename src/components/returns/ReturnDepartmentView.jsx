@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
-  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown, Bell, Lock, ShieldCheck
+  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown, Bell, Lock, ShieldCheck, Tag
 } from "lucide-react";
 import CustomSelect from "../CustomSelect";
 import { downloadReturnBatchPdf, getDraftPendencyInfo } from "./returnPdfExport";
@@ -54,6 +54,31 @@ function createEmptyItemDraft() {
   };
 }
 
+const FILTER_CONTROL_STYLE = {
+  height: "34px",
+  minHeight: "34px",
+  padding: "5px 10px",
+  fontSize: "0.82rem",
+  lineHeight: "1.2",
+  boxSizing: "border-box"
+};
+
+const FILTER_LABEL_STYLE = {
+  fontSize: "0.74rem",
+  marginBottom: "4px",
+  display: "block",
+  lineHeight: "1.2"
+};
+
+const FORM_FIELD_STYLE = {
+  height: "40px",
+  minHeight: "40px",
+  padding: "6px 12px",
+  fontSize: "0.9rem",
+  lineHeight: "1.25",
+  boxSizing: "border-box"
+};
+
 export default function ReturnDepartmentView({
   masters,
   batches,
@@ -70,7 +95,10 @@ export default function ReturnDepartmentView({
   onDeleteBatch,
   onMarkNotificationsRead,
   onAddCustomParty,
-  onAddCustomItem
+  onAddCustomItem,
+  onAddItemAlias,
+  onUpdateItemAlias,
+  onDeleteItemAlias
 }) {
   const initialBatch = useMemo(() => {
     if (pageMode !== "create" || !initialEditBatchId) return null;
@@ -114,8 +142,17 @@ export default function ReturnDepartmentView({
   const [newPartyForm, setNewPartyForm] = useState({ name: "", city: "", state: "", phone: "" });
   const [savingNewParty, setSavingNewParty] = useState(false);
   const [showNewItemModal, setShowNewItemModal] = useState(false);
+  const [newItemModalTab, setNewItemModalTab] = useState("new"); // "new" | "alias"
   const [newItemForm, setNewItemForm] = useState({ name: "", category: "", unit: "Pcs" });
   const [savingNewItem, setSavingNewItem] = useState(false);
+  const [aliasCreateForm, setAliasCreateForm] = useState({ canonicalItemName: "", aliasName: "" });
+  const [editingAliasId, setEditingAliasId] = useState(null);
+  const [editingAliasForm, setEditingAliasForm] = useState({ canonicalItemName: "", aliasName: "" });
+  const [aliasModalError, setAliasModalError] = useState("");
+  const [aliasModalSuccess, setAliasModalSuccess] = useState("");
+  const [savingAliasModal, setSavingAliasModal] = useState(false);
+  const [editingRowAliasIdx, setEditingRowAliasIdx] = useState(null);
+  const [editingRowAliasValue, setEditingRowAliasValue] = useState("");
   const [selectedRowIds, setSelectedRowIds] = useState([]);
   const [bulkQtyInput, setBulkQtyInput] = useState("");
   const [bulkRemarksInput, setBulkRemarksInput] = useState("");
@@ -513,6 +550,150 @@ export default function ReturnDepartmentView({
     return true;
   };
 
+  const handleQuickEnterAddWithoutQty = (selectedVal) => {
+    setFormError("");
+    const resolved = resolveSelectedItemInput(selectedVal, "");
+    if (!resolved) {
+      setFormError("Selected Item Name must be from the list or added via \"+ New Item\".");
+      return;
+    }
+    const { canonicalItem, aliasName, displayItemName } = resolved;
+    const resolvedCategory = String(canonicalItem.category || "General").trim();
+    const typedQty = Number(itemInput.qty);
+    const initialQty = itemInput.qty !== "" && Number.isFinite(typedQty) && typedQty > 0 ? typedQty : "";
+    const newRow = {
+      id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      itemName: canonicalItem.name,
+      aliasName,
+      displayItemName,
+      category: resolvedCategory,
+      qty: initialQty,
+      condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+      remarks: String(itemInput.remarks || "").trim()
+    };
+    setDraftItems(prev => [...prev, newRow]);
+    setItemInput(createEmptyItemDraft());
+    setTimeout(() => itemSelectTriggerRef.current?.focus(), 20);
+  };
+
+  const handleOpenItemModal = (tab = "new", prefillCanonical = "") => {
+    setAliasModalError("");
+    setAliasModalSuccess("");
+    setEditingAliasId(null);
+    setNewItemModalTab(tab);
+    setAliasCreateForm({
+      canonicalItemName: prefillCanonical || itemInput.itemName || "",
+      aliasName: ""
+    });
+    setShowNewItemModal(true);
+  };
+
+  const handleCreateAliasFromModal = async (e, selectAfterSave = false) => {
+    e.preventDefault();
+    if (!onAddItemAlias) return;
+    setAliasModalError("");
+    setAliasModalSuccess("");
+    if (!aliasCreateForm.canonicalItemName || !aliasCreateForm.aliasName.trim()) {
+      setAliasModalError("Select an existing item and enter the Different/Alias name.");
+      return;
+    }
+    setSavingAliasModal(true);
+    try {
+      const res = await onAddItemAlias({
+        canonicalItemName: aliasCreateForm.canonicalItemName,
+        aliasName: aliasCreateForm.aliasName.trim()
+      });
+      if (!res.success) {
+        setAliasModalError(res.error || "Failed to save alias.");
+        return;
+      }
+      const matchedItem = itemsLookup.get(aliasCreateForm.canonicalItemName.toLowerCase());
+      const disp = res.alias?.displayName || formatAliasDisplayName(aliasCreateForm.aliasName, aliasCreateForm.canonicalItemName);
+      const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : aliasCreateForm.aliasName.trim();
+      setAliasModalSuccess(`Saved "${disp}" (maps to "${aliasCreateForm.canonicalItemName}").`);
+      setAliasCreateForm(prev => ({ ...prev, aliasName: "" }));
+      if (selectAfterSave && pageMode === "create") {
+        setItemInput(prev => ({
+          ...prev,
+          itemName: matchedItem ? matchedItem.name : aliasCreateForm.canonicalItemName,
+          aliasName: cleanAlias,
+          displayItemName: disp,
+          category: matchedItem ? (matchedItem.category || "") : prev.category
+        }));
+        setShowNewItemModal(false);
+        setTimeout(() => qtyInputRef.current?.focus(), 20);
+      }
+    } finally {
+      setSavingAliasModal(false);
+    }
+  };
+
+  const handleSaveEditedAlias = async (id) => {
+    if (!onUpdateItemAlias) return;
+    setAliasModalError("");
+    setAliasModalSuccess("");
+    if (!editingAliasForm.canonicalItemName || !editingAliasForm.aliasName.trim()) {
+      setAliasModalError("Existing item and Different/Alias name are required.");
+      return;
+    }
+    setSavingAliasModal(true);
+    try {
+      const res = await onUpdateItemAlias(id, {
+        canonicalItemName: editingAliasForm.canonicalItemName,
+        aliasName: editingAliasForm.aliasName.trim()
+      });
+      if (!res.success) {
+        setAliasModalError(res.error || "Failed to update alias.");
+        return;
+      }
+      const oldDisp = res.alias?.displayName || formatAliasDisplayName(editingAliasForm.aliasName, editingAliasForm.canonicalItemName);
+      setEditingAliasId(null);
+      setAliasModalSuccess(`Updated alias to "${oldDisp}".`);
+    } finally {
+      setSavingAliasModal(false);
+    }
+  };
+
+  const handleDeleteAliasFromModal = async (al) => {
+    if (!onDeleteItemAlias) return;
+    if (!window.confirm(`Delete alias "${al.displayName}"?`)) return;
+    setAliasModalError("");
+    setAliasModalSuccess("");
+    setSavingAliasModal(true);
+    try {
+      const res = await onDeleteItemAlias(al.id);
+      if (!res.success) {
+        setAliasModalError(res.error || "Failed to delete alias.");
+        return;
+      }
+      setAliasModalSuccess(`Removed alias "${al.displayName}".`);
+    } finally {
+      setSavingAliasModal(false);
+    }
+  };
+
+  const handleSaveInlineRowAlias = (idx) => {
+    const row = draftItems[idx];
+    if (!row || row.locked) {
+      setEditingRowAliasIdx(null);
+      return;
+    }
+    const cleanAlias = String(editingRowAliasValue || "").trim();
+    const nextDisplay = cleanAlias ? formatAliasDisplayName(cleanAlias, row.itemName) : row.itemName;
+    const normalizedAlias = cleanAlias && nextDisplay.includes("/")
+      ? nextDisplay.slice(0, nextDisplay.lastIndexOf("/")).trim()
+      : "";
+    setDraftItems(prev =>
+      prev.map((r, i) =>
+        i === idx
+          ? { ...r, aliasName: normalizedAlias, displayItemName: nextDisplay }
+          : r
+      )
+    );
+    setEditingRowAliasIdx(null);
+    setEditingRowAliasValue("");
+  };
+
   const handleCreateNewPartySubmit = async (e) => {
     e.preventDefault();
     if (!onAddCustomParty) return;
@@ -750,9 +931,17 @@ export default function ReturnDepartmentView({
       }
     }
 
-    if (actionMode === "submit" && itemsToSave.length === 0) {
-      setFormError("Add at least one opened item before Final Submit to Rejection Store.");
-      return;
+    if (actionMode === "submit") {
+      if (itemsToSave.length === 0) {
+        setFormError("Add at least one opened item before Final Submit to Rejection Store.");
+        return;
+      }
+      const missingQtyIdx = itemsToSave.findIndex(r => !(Number(r.qty) > 0));
+      if (missingQtyIdx !== -1) {
+        const badRow = itemsToSave[missingQtyIdx];
+        setFormError(`Row ${missingQtyIdx + 1} (${badRow.displayItemName || badRow.itemName}): Enter Qty (> 0) before Final Submit.`);
+        return;
+      }
     }
 
     setIsSaving(true);
@@ -773,7 +962,7 @@ export default function ReturnDepartmentView({
             aliasName: r.aliasName || "",
             displayItemName: r.displayItemName || r.itemName,
             category: r.category,
-            qty: Number(r.qty),
+            qty: r.qty === "" || r.qty === null || r.qty === undefined ? 0 : Number(r.qty),
             condition: r.condition,
             remarks: r.remarks
           }))
@@ -946,6 +1135,278 @@ export default function ReturnDepartmentView({
     </div>
   );
 
+  const newItemHelperDialog = showNewItemModal && (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.68)",
+        backdropFilter: "blur(6px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 9999,
+        padding: "16px"
+      }}
+      onClick={() => setShowNewItemModal(false)}
+    >
+      <div className="glass-panel" style={{ maxWidth: "620px", width: "100%", maxHeight: "90vh", overflowY: "auto", padding: "22px" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+          <h4 style={{ margin: 0, fontSize: "1.05rem" }}>
+            {newItemModalTab === "new" ? "Add New Item" : "Link / Merge Name to Existing Item"}
+          </h4>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: "8px", marginBottom: "14px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${newItemModalTab === "new" ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => setNewItemModalTab("new")}
+          >
+            <Plus size={14} /> Create New Item
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${newItemModalTab === "alias" ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => setNewItemModalTab("alias")}
+          >
+            <Tag size={14} /> Link / Merge to Existing Item ({(masters?.aliases || []).length})
+          </button>
+        </div>
+
+        {newItemModalTab === "new" ? (
+          <>
+            <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "12px" }}>
+              Add a new item for Return entries. Admin can merge it with an existing catalog item later.
+            </p>
+            <form onSubmit={handleCreateNewItemSubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div>
+                <label className="form-label">Item Name *</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Enter new item name..."
+                  value={newItemForm.name}
+                  onChange={e => setNewItemForm(p => ({ ...p, name: e.target.value }))}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div>
+                <label className="form-label">Category *</label>
+                <input
+                  type="text"
+                  list="return-new-item-categories"
+                  className="form-control form-control-sm"
+                  placeholder="Select or type category (e.g. Polymer, Data Cable)"
+                  value={newItemForm.category}
+                  onChange={e => setNewItemForm(p => ({ ...p, category: e.target.value }))}
+                  required
+                />
+                <datalist id="return-new-item-categories">
+                  {categoryOptions.map(c => (
+                    <option key={c.value} value={c.value} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="form-label">Unit</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Pcs"
+                  value={newItemForm.unit}
+                  onChange={e => setNewItemForm(p => ({ ...p, unit: e.target.value }))}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-sm btn-primary" disabled={savingNewItem}>
+                  <Plus size={14} /> {savingNewItem ? "Saving..." : "Save & Select Item"}
+                </button>
+              </div>
+            </form>
+          </>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", margin: 0 }}>
+              Give an existing item (e.g. <strong>Dc104</strong>) a different Return name (e.g. <strong>Tarzan</strong> → <strong>Tarzan/Dc104</strong>). Only visible in Return &amp; Rejection; Admin exports &amp; table comparisons remain <strong>Dc104</strong>.
+            </p>
+
+            {aliasModalError && (
+              <div className="alert-strip alert-danger" style={{ padding: "8px 12px", fontSize: "0.82rem" }}>
+                <AlertTriangle size={14} /> <span>{aliasModalError}</span>
+              </div>
+            )}
+            {aliasModalSuccess && (
+              <div className="alert-strip" style={{ padding: "8px 12px", fontSize: "0.82rem", background: "rgba(16, 185, 129, 0.12)", border: "1px solid rgba(16, 185, 129, 0.35)", color: "#10b981" }}>
+                <CheckCircle2 size={14} /> <span>{aliasModalSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={e => handleCreateAliasFromModal(e, pageMode === "create")} style={{ display: "grid", gridTemplateColumns: "1.3fr 1.1fr auto", gap: "8px", alignItems: "end" }}>
+              <div>
+                <label className="form-label" style={FILTER_LABEL_STYLE}>Existing Item *</label>
+                <CustomSelect
+                  value={aliasCreateForm.canonicalItemName}
+                  onChange={val => setAliasCreateForm(p => ({ ...p, canonicalItemName: val || "" }))}
+                  options={(masters?.items || []).map(it => ({
+                    value: it.name,
+                    label: it.name,
+                    sublabel: it.category ? `Category: ${it.category}` : undefined
+                  }))}
+                  placeholder="Select existing item (e.g. Dc104)..."
+                  searchable={true}
+                  clearable={true}
+                  portal={true}
+                  size="md"
+                  style={{ height: "34px" }}
+                />
+              </div>
+              <div>
+                <label className="form-label" style={FILTER_LABEL_STYLE}>Return Name (Alias) *</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  style={FILTER_CONTROL_STYLE}
+                  placeholder="e.g. Tarzan"
+                  value={aliasCreateForm.aliasName}
+                  onChange={e => setAliasCreateForm(p => ({ ...p, aliasName: e.target.value }))}
+                />
+              </div>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={savingAliasModal} style={{ height: "34px", whiteSpace: "nowrap" }}>
+                {pageMode === "create" ? "Save & Select" : "Save Alias"}
+              </button>
+            </form>
+
+            {aliasCreateForm.canonicalItemName && aliasCreateForm.aliasName.trim() && (
+              <div style={{ fontSize: "0.78rem", color: "#0284c7", fontWeight: 700 }}>
+                Preview: {formatAliasDisplayName(aliasCreateForm.aliasName, aliasCreateForm.canonicalItemName)} (DB: {aliasCreateForm.canonicalItemName})
+              </div>
+            )}
+
+            <div style={{ borderTop: "1px solid var(--border-glass)", paddingTop: "12px" }}>
+              <div style={{ fontSize: "0.82rem", fontWeight: 700, marginBottom: "8px" }}>
+                Saved Return Item Aliases ({(masters?.aliases || []).length})
+              </div>
+              {(masters?.aliases || []).length === 0 ? (
+                <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>No aliases saved yet.</div>
+              ) : (
+                <div style={{ maxHeight: "240px", overflowY: "auto" }}>
+                  <table className="table table-sm align-middle mb-0">
+                    <thead>
+                      <tr>
+                        <th>Return Display</th>
+                        <th>Existing Item</th>
+                        <th style={{ textAlign: "right" }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(masters?.aliases || []).map(al => {
+                        const isEditing = editingAliasId === al.id;
+                        return (
+                          <tr key={al.id}>
+                            <td>
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  className="form-control form-control-sm"
+                                  value={editingAliasForm.aliasName}
+                                  onChange={e => setEditingAliasForm(p => ({ ...p, aliasName: e.target.value }))}
+                                  placeholder="Alias name"
+                                />
+                              ) : (
+                                <strong style={{ color: "var(--primary)" }}>{al.displayName}</strong>
+                              )}
+                            </td>
+                            <td>
+                              {isEditing ? (
+                                <CustomSelect
+                                  value={editingAliasForm.canonicalItemName}
+                                  onChange={val => setEditingAliasForm(p => ({ ...p, canonicalItemName: val || "" }))}
+                                  options={(masters?.items || []).map(it => ({ value: it.name, label: it.name }))}
+                                  searchable={true}
+                                  portal={true}
+                                  size="sm"
+                                />
+                              ) : (
+                                <span>{al.canonicalItemName}</span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                              {isEditing ? (
+                                <div style={{ display: "inline-flex", gap: "4px" }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-primary"
+                                    disabled={savingAliasModal}
+                                    onClick={() => handleSaveEditedAlias(al.id)}
+                                    style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => setEditingAliasId(null)}
+                                    style={{ padding: "2px 6px", fontSize: "0.72rem" }}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div style={{ display: "inline-flex", gap: "4px" }}>
+                                  {onUpdateItemAlias && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-secondary"
+                                      onClick={() => {
+                                        setEditingAliasId(al.id);
+                                        setEditingAliasForm({
+                                          canonicalItemName: al.canonicalItemName,
+                                          aliasName: al.aliasName
+                                        });
+                                      }}
+                                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                                      title="Edit alias"
+                                    >
+                                      <Edit3 size={12} /> Edit
+                                    </button>
+                                  )}
+                                  {onDeleteItemAlias && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-secondary"
+                                      disabled={savingAliasModal}
+                                      onClick={() => handleDeleteAliasFromModal(al)}
+                                      style={{ color: "#ef4444", padding: "2px 6px", fontSize: "0.72rem" }}
+                                      title="Delete alias"
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   // ==================== SEPARATE CREATE / EDIT PAGE ====================
   if (pageMode === "create") {
     return (
@@ -999,7 +1460,17 @@ export default function ReturnDepartmentView({
                   <Plus size={14} /> Clear / New Entry
                 </button>
               )}
-              {onNavigatePage && (
+              {onAddItemAlias && (
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={() => handleOpenItemModal("alias", "")}
+                style={{ borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8", fontWeight: 700 }}
+              >
+                <Tag size={14} /> Item Aliases ({(masters?.aliases || []).length})
+              </button>
+            )}
+            {onNavigatePage && (
                 <button
                   type="button"
                   className="btn btn-sm btn-secondary"
@@ -1033,7 +1504,7 @@ export default function ReturnDepartmentView({
           )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px", alignItems: "end" }}>
               <div style={{ gridColumn: "span 2", minWidth: "240px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                   <label className="form-label" style={{ marginBottom: 0 }}>Party Name *</label>
@@ -1058,6 +1529,7 @@ export default function ReturnDepartmentView({
                   disabled={isPostSubmitAppendMode}
                   portal={true}
                   displayCustomValue={false}
+                  style={{ height: "40px" }}
                 />
               </div>
 
@@ -1066,6 +1538,7 @@ export default function ReturnDepartmentView({
                 <input
                   type="text"
                   className="form-control"
+                  style={FORM_FIELD_STYLE}
                   placeholder="e.g. REP-2026-001"
                   value={header.replacementNo}
                   disabled={isPostSubmitAppendMode}
@@ -1080,6 +1553,7 @@ export default function ReturnDepartmentView({
                   min="0.01"
                   step="any"
                   className="form-control"
+                  style={FORM_FIELD_STYLE}
                   placeholder="e.g. 5"
                   value={header.parcelQty}
                   disabled={isPostSubmitAppendMode}
@@ -1092,6 +1566,7 @@ export default function ReturnDepartmentView({
                 <input
                   type="date"
                   className="form-control"
+                  style={FORM_FIELD_STYLE}
                   value={header.receiveDate}
                   disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, receiveDate: e.target.value }))}
@@ -1103,6 +1578,7 @@ export default function ReturnDepartmentView({
                 <input
                   type="date"
                   className="form-control"
+                  style={FORM_FIELD_STYLE}
                   value={header.openDate}
                   disabled={isPostSubmitAppendMode}
                   onChange={e => setHeader(prev => ({ ...prev, openDate: e.target.value }))}
@@ -1115,6 +1591,7 @@ export default function ReturnDepartmentView({
                   <input
                     type="time"
                     className="form-control"
+                    style={FORM_FIELD_STYLE}
                     value={header.openTime}
                     disabled={isPostSubmitAppendMode}
                     onChange={e => setHeader(prev => ({ ...prev, openTime: e.target.value }))}
@@ -1122,6 +1599,7 @@ export default function ReturnDepartmentView({
                   <button
                     type="button"
                     className="btn btn-sm btn-secondary"
+                    style={{ height: "40px", minHeight: "40px" }}
                     title="Set current time"
                     disabled={isPostSubmitAppendMode}
                     onClick={() => setHeader(prev => ({ ...prev, openTime: getCurrentTimeStr() }))}
@@ -1148,33 +1626,52 @@ export default function ReturnDepartmentView({
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
                 <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px", gap: "6px" }}>
                     <label className="form-label" style={{ marginBottom: 0 }}>FG Item Name *</label>
-                    {onAddCustomItem && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="btn btn-sm btn-secondary"
-                        onClick={() => setShowNewItemModal(true)}
-                        style={{ padding: "2px 8px", fontSize: "0.73rem", borderColor: "rgba(167, 139, 250, 0.45)", color: "#a78bfa", fontWeight: 700 }}
-                      >
-                        <Plus size={12} /> New Item
-                      </button>
-                    )}
+                    <div style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}>
+                      {onAddItemAlias && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => handleOpenItemModal("alias", itemInput.itemName)}
+                          title="Add or edit different name (alias) for existing item (e.g. Tarzan/Dc104)"
+                          style={{ padding: "2px 7px", fontSize: "0.72rem", borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8", fontWeight: 700 }}
+                        >
+                          <Tag size={11} /> Aliases ({(masters?.aliases || []).length})
+                        </button>
+                      )}
+                      {onAddCustomItem && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => handleOpenItemModal("new", itemInput.itemName)}
+                          style={{ padding: "2px 7px", fontSize: "0.72rem", borderColor: "rgba(167, 139, 250, 0.45)", color: "#a78bfa", fontWeight: 700 }}
+                        >
+                          <Plus size={12} /> New Item
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <CustomSelect
                     triggerRef={itemSelectTriggerRef}
                     value={itemInput.displayItemName || itemInput.itemName}
                     onChange={handleSelectItemName}
                     options={itemOptions}
-                    placeholder={itemOptions.length ? "Search & select FG Item..." : "No FG items in DB"}
+                    placeholder={itemOptions.length ? "Enter = Add without Qty • Tab = Qty" : "No FG items in DB"}
                     searchable={true}
                     clearable={true}
                     portal={true}
                     displayCustomValue={false}
                     selectOnTab={true}
                     openOnType={true}
-                    onSelectComplete={() => {
+                    style={{ height: "40px" }}
+                    onSelectComplete={(trigger, targetOpt) => {
+                      if (trigger === "enter" && targetOpt?.value) {
+                        handleQuickEnterAddWithoutQty(targetOpt.value);
+                        return;
+                      }
                       setTimeout(() => {
                         qtyInputRef.current?.focus();
                         qtyInputRef.current?.select?.();
@@ -1198,7 +1695,7 @@ export default function ReturnDepartmentView({
                     className="form-control"
                     value={itemInput.category || ""}
                     placeholder="Auto from item"
-                    style={{ opacity: itemInput.category ? 1 : 0.65, cursor: "default", fontWeight: 600 }}
+                    style={{ ...FORM_FIELD_STYLE, opacity: itemInput.category ? 1 : 0.65, cursor: "default", fontWeight: 600 }}
                   />
                 </div>
 
@@ -1210,6 +1707,7 @@ export default function ReturnDepartmentView({
                     min="0.01"
                     step="any"
                     className="form-control"
+                    style={FORM_FIELD_STYLE}
                     placeholder="Qty"
                     value={itemInput.qty}
                     onChange={e => setItemInput(prev => ({ ...prev, qty: e.target.value }))}
@@ -1262,8 +1760,10 @@ export default function ReturnDepartmentView({
                     style={{
                       display: "flex",
                       gap: "6px",
+                      height: "40px",
                       borderRadius: "8px",
                       padding: "2px",
+                      boxSizing: "border-box",
                       outline: "none",
                       boxShadow: conditionFocused ? "0 0 0 2px rgba(56, 189, 248, 0.55)" : "none"
                     }}
@@ -1310,6 +1810,7 @@ export default function ReturnDepartmentView({
                     ref={remarksInputRef}
                     type="text"
                     className="form-control"
+                    style={FORM_FIELD_STYLE}
                     placeholder="Optional notes..."
                     value={itemInput.remarks}
                     onChange={e => setItemInput(prev => ({ ...prev, remarks: e.target.value }))}
@@ -1341,48 +1842,6 @@ export default function ReturnDepartmentView({
                   </button>
                 </div>
               </div>
-
-              {/* Optional Return-Only Alias (Different Name for Existing Item) */}
-              {itemInput.itemName && (
-                <div
-                  style={{
-                    marginTop: "10px",
-                    padding: "8px 12px",
-                    borderRadius: "8px",
-                    background: "rgba(15, 23, 42, 0.35)",
-                    border: "1px dashed rgba(56, 189, 248, 0.35)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    flexWrap: "wrap"
-                  }}
-                >
-                  <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>
-                    Diff Name for <strong>{itemInput.itemName}</strong> (Optional):
-                  </span>
-                  <input
-                    type="text"
-                    tabIndex={-1}
-                    className="form-control form-control-sm"
-                    placeholder={`e.g. Tarzan → Tarzan/${itemInput.itemName}`}
-                    value={itemInput.aliasName || ""}
-                    onChange={e => {
-                      const val = e.target.value;
-                      setItemInput(prev => ({
-                        ...prev,
-                        aliasName: val,
-                        displayItemName: val.trim() ? formatAliasDisplayName(val, prev.itemName) : prev.itemName
-                      }));
-                    }}
-                    style={{ maxWidth: "240px" }}
-                  />
-                  {itemInput.aliasName?.trim() && (
-                    <span className="badge" style={{ background: "rgba(56, 189, 248, 0.16)", color: "#38bdf8", fontSize: "0.75rem" }}>
-                      Return &amp; Rejection: {formatAliasDisplayName(itemInput.aliasName, itemInput.itemName)} • Admin Export/Compare: {itemInput.itemName}
-                    </span>
-                  )}
-                </div>
-              )}
 
               {draftItems.length > 0 && (
                 <div style={{ marginTop: "16px" }}>
@@ -1596,10 +2055,66 @@ export default function ReturnDepartmentView({
                               </td>
                               <td>{idx + 1}</td>
                               <td style={{ fontWeight: 600 }}>
-                                <div>{row.displayItemName || row.itemName}</div>
-                                {row.aliasName && (
-                                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                                    DB Item: {row.itemName}
+                                {editingRowAliasIdx === idx && !isLocked ? (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <input
+                                      type="text"
+                                      className="form-control form-control-sm"
+                                      placeholder={`Diff name for ${row.itemName} (blank = none)`}
+                                      value={editingRowAliasValue}
+                                      onChange={e => setEditingRowAliasValue(e.target.value)}
+                                      onKeyDown={e => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          handleSaveInlineRowAlias(idx);
+                                        } else if (e.key === "Escape") {
+                                          setEditingRowAliasIdx(null);
+                                        }
+                                      }}
+                                      autoFocus
+                                      style={{ maxWidth: "180px" }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      onClick={() => handleSaveInlineRowAlias(idx)}
+                                      style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-secondary"
+                                      onClick={() => setEditingRowAliasIdx(null)}
+                                      style={{ padding: "2px 6px", fontSize: "0.72rem" }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <div>
+                                      <div>{row.displayItemName || row.itemName}</div>
+                                      {row.aliasName && (
+                                        <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                          DB Item: {row.itemName}
+                                        </div>
+                                      )}
+                                    </div>
+                                    {!isLocked && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-secondary"
+                                        onClick={() => {
+                                          setEditingRowAliasIdx(idx);
+                                          setEditingRowAliasValue(row.aliasName || "");
+                                        }}
+                                        title={`Add or edit different name for ${row.itemName}`}
+                                        style={{ padding: "1px 6px", fontSize: "0.68rem", opacity: 0.85 }}
+                                      >
+                                        <Tag size={10} /> {row.aliasName ? "Edit Name" : "+ Alias"}
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                               </td>
@@ -1614,10 +2129,16 @@ export default function ReturnDepartmentView({
                                   min="0.01"
                                   step="any"
                                   className="form-control form-control-sm"
-                                  value={row.qty}
+                                  placeholder="Enter Qty"
+                                  value={row.qty === 0 ? "" : row.qty}
                                   disabled={isLocked}
                                   onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
                                   onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
+                                  style={
+                                    !isLocked && !(Number(row.qty) > 0)
+                                      ? { borderColor: "#f59e0b", boxShadow: "0 0 0 1px rgba(245, 158, 11, 0.3)" }
+                                      : undefined
+                                  }
                                   title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Qty down"}
                                 />
                               </td>
@@ -1775,6 +2296,12 @@ export default function ReturnDepartmentView({
                             setFormError("Add at least one opened item before Final Submit to Rejection Store.");
                             return;
                           }
+                          const missingQtyIdx = draftItems.findIndex(r => !(Number(r.qty) > 0));
+                          if (missingQtyIdx !== -1) {
+                            const bad = draftItems[missingQtyIdx];
+                            setFormError(`Row ${missingQtyIdx + 1} (${bad.displayItemName || bad.itemName}): Enter Qty (> 0) before Final Submit.`);
+                            return;
+                          }
                           setFormError("");
                           setConfirmSubmitModal({ mode: "editor" });
                         }}
@@ -1790,6 +2317,7 @@ export default function ReturnDepartmentView({
           </div>
         </div>
         {submitConfirmationDialog}
+        {newItemHelperDialog}
         {showNewPartyModal && (
           <div
             style={{
@@ -1807,13 +2335,13 @@ export default function ReturnDepartmentView({
           >
             <div className="glass-panel" style={{ maxWidth: "440px", width: "100%", padding: "22px" }} onClick={e => e.stopPropagation()}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                <h4 style={{ margin: 0, fontSize: "1.05rem" }}>Add New Party (Return Staging)</h4>
+                <h4 style={{ margin: 0, fontSize: "1.05rem" }}>Add New Party</h4>
                 <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewPartyModal(false)}>
                   <X size={14} />
                 </button>
               </div>
               <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "12px" }}>
-                Saved separately for Return entries until Admin merges it with an existing CRM party.
+                Add a new party for Return entries. Admin can merge it with an existing CRM party later.
               </p>
               <form onSubmit={handleCreateNewPartySubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div>
@@ -1866,84 +2394,6 @@ export default function ReturnDepartmentView({
                   </button>
                   <button type="submit" className="btn btn-sm btn-primary" disabled={savingNewParty}>
                     <Plus size={14} /> {savingNewParty ? "Saving..." : "Save & Select Party"}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {showNewItemModal && (
-          <div
-            style={{
-              position: "fixed",
-              inset: 0,
-              background: "rgba(0,0,0,0.68)",
-              backdropFilter: "blur(6px)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              zIndex: 9999,
-              padding: "16px"
-            }}
-            onClick={() => setShowNewItemModal(false)}
-          >
-            <div className="glass-panel" style={{ maxWidth: "440px", width: "100%", padding: "22px" }} onClick={e => e.stopPropagation()}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                <h4 style={{ margin: 0, fontSize: "1.05rem" }}>Add New Item (Return Staging)</h4>
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
-                  <X size={14} />
-                </button>
-              </div>
-              <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "12px" }}>
-                Saved separately for Return entries until Admin merges it with an existing catalog item.
-              </p>
-              <form onSubmit={handleCreateNewItemSubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div>
-                  <label className="form-label">Item Name *</label>
-                  <input
-                    type="text"
-                    className="form-control form-control-sm"
-                    placeholder="Enter new item name..."
-                    value={newItemForm.name}
-                    onChange={e => setNewItemForm(p => ({ ...p, name: e.target.value }))}
-                    autoFocus
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="form-label">Category *</label>
-                  <input
-                    type="text"
-                    list="return-new-item-categories"
-                    className="form-control form-control-sm"
-                    placeholder="Select or type category (e.g. Polymer, Data Cable)"
-                    value={newItemForm.category}
-                    onChange={e => setNewItemForm(p => ({ ...p, category: e.target.value }))}
-                    required
-                  />
-                  <datalist id="return-new-item-categories">
-                    {categoryOptions.map(c => (
-                      <option key={c.value} value={c.value} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="form-label">Unit</label>
-                  <input
-                    type="text"
-                    className="form-control form-control-sm"
-                    placeholder="Pcs"
-                    value={newItemForm.unit}
-                    onChange={e => setNewItemForm(p => ({ ...p, unit: e.target.value }))}
-                  />
-                </div>
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
-                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
-                    Cancel
-                  </button>
-                  <button type="submit" className="btn btn-sm btn-primary" disabled={savingNewItem}>
-                    <Plus size={14} /> {savingNewItem ? "Saving..." : "Save & Select Item"}
                   </button>
                 </div>
               </form>
@@ -2156,9 +2606,19 @@ export default function ReturnDepartmentView({
                 placeholder="Quick search..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                style={{ paddingLeft: "34px", minWidth: "180px" }}
+                style={{ ...FILTER_CONTROL_STYLE, paddingLeft: "34px", minWidth: "180px" }}
               />
             </div>
+            {onAddItemAlias && (
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={() => handleOpenItemModal("alias", "")}
+                style={{ borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8", fontWeight: 700 }}
+              >
+                <Tag size={14} /> Item Aliases ({(masters?.aliases || []).length})
+              </button>
+            )}
             {onNavigatePage && (
               <button
                 type="button"
@@ -2193,9 +2653,10 @@ export default function ReturnDepartmentView({
           }}
         >
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Date Type</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>Date Type</label>
             <select
               className="form-control form-control-sm"
+              style={FILTER_CONTROL_STYLE}
               value={dateFieldFilter}
               onChange={e => setDateFieldFilter(e.target.value)}
             >
@@ -2204,35 +2665,38 @@ export default function ReturnDepartmentView({
             </select>
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>From Date</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>From Date</label>
             <input
               type="date"
               className="form-control form-control-sm"
+              style={FILTER_CONTROL_STYLE}
               value={fromDate}
               onChange={e => setFromDate(e.target.value)}
             />
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>To Date</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>To Date</label>
             <input
               type="date"
               className="form-control form-control-sm"
+              style={FILTER_CONTROL_STYLE}
               value={toDate}
               onChange={e => setToDate(e.target.value)}
             />
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Replacement No</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>Replacement No</label>
             <input
               type="text"
               className="form-control form-control-sm"
+              style={FILTER_CONTROL_STYLE}
               placeholder="Filter Rep No..."
               value={filterReplacementNo}
               onChange={e => setFilterReplacementNo(e.target.value)}
             />
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Party Name</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>Party Name</label>
             <CustomSelect
               value={filterParty}
               onChange={val => setFilterParty(val || "")}
@@ -2241,11 +2705,12 @@ export default function ReturnDepartmentView({
               searchable={true}
               clearable={true}
               portal={true}
-              size="sm"
+              size="md"
+              style={{ height: "34px" }}
             />
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Item Name</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>Item Name</label>
             <CustomSelect
               value={filterItem}
               onChange={val => setFilterItem(val || "")}
@@ -2254,11 +2719,12 @@ export default function ReturnDepartmentView({
               searchable={true}
               clearable={true}
               portal={true}
-              size="sm"
+              size="md"
+              style={{ height: "34px" }}
             />
           </div>
           <div>
-            <label className="form-label" style={{ fontSize: "0.74rem", marginBottom: "4px" }}>Category</label>
+            <label className="form-label" style={FILTER_LABEL_STYLE}>Category</label>
             <CustomSelect
               value={filterCategory}
               onChange={val => setFilterCategory(val || "")}
@@ -2267,7 +2733,8 @@ export default function ReturnDepartmentView({
               searchable={true}
               clearable={true}
               portal={true}
-              size="sm"
+              size="md"
+              style={{ height: "34px" }}
             />
           </div>
           {hasActiveFilters && (
@@ -2276,7 +2743,7 @@ export default function ReturnDepartmentView({
                 type="button"
                 className="btn btn-sm btn-secondary"
                 onClick={handleClearFilters}
-                style={{ width: "100%", color: "#ef4444", fontWeight: 600 }}
+                style={{ ...FILTER_CONTROL_STYLE, width: "100%", color: "#ef4444", fontWeight: 600 }}
               >
                 <X size={13} /> Clear Filters
               </button>
@@ -2580,6 +3047,7 @@ export default function ReturnDepartmentView({
       </div>
 
       {submitConfirmationDialog}
+      {newItemHelperDialog}
     </div>
   );
 }

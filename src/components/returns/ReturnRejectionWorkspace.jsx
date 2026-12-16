@@ -288,6 +288,39 @@ export default function ReturnRejectionWorkspace({
     }
   };
 
+  const handleUpdateItemAlias = async (id, payload) => {
+    try {
+      const res = await authFetch(`/api/returns/item-aliases/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to update item alias." };
+      }
+      await loadSystemData(true);
+      return data;
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to update item alias." };
+    }
+  };
+
+  const handleDeleteItemAlias = async (id) => {
+    try {
+      const res = await authFetch(`/api/returns/item-aliases/${encodeURIComponent(id)}`, {
+        method: "DELETE"
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to delete item alias." };
+      }
+      await loadSystemData(true);
+      return data;
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to delete item alias." };
+    }
+  };
+
   const pendingMergeCount =
     (masters.customParties || []).filter(p => p.status === "pending").length +
     (masters.customItems || []).filter(i => i.status === "pending").length;
@@ -451,6 +484,8 @@ export default function ReturnRejectionWorkspace({
           onAddCustomParty={handleAddCustomParty}
           onAddCustomItem={handleAddCustomItem}
           onAddItemAlias={handleAddItemAlias}
+          onUpdateItemAlias={handleUpdateItemAlias}
+          onDeleteItemAlias={handleDeleteItemAlias}
         />
       ) : activeDepartmentMode === "admin_merge" && isSuperAdmin ? (
         <AdminMergeCompareView

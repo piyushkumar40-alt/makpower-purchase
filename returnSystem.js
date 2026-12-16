@@ -1054,9 +1054,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       }
 
       const { matchedItem, aliasName, displayItemName } = resolved;
-      const qty = Number(row.qty);
-      if (!Number.isFinite(qty) || qty <= 0) {
-        return { error: `Row ${idx + 1} (${displayItemName}): Qty must be greater than 0.` };
+      const allowZeroDraftQty = !requireAtLeastOneItem && body.action !== "append" && body.action !== "admin_update";
+      const rawQtyEmpty = row.qty === "" || row.qty === null || row.qty === undefined;
+      const qty = rawQtyEmpty && allowZeroDraftQty ? 0 : Number(row.qty);
+      if (!Number.isFinite(qty) || (allowZeroDraftQty ? qty < 0 : qty <= 0)) {
+        return {
+          error: allowZeroDraftQty
+            ? `Row ${idx + 1} (${displayItemName}): Qty cannot be negative.`
+            : `Row ${idx + 1} (${displayItemName}): Qty must be greater than 0.`
+        };
       }
 
       const rawCond = String(row.condition || "").trim().toLowerCase();
@@ -1821,6 +1827,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
           }
+          const zeroQtyItem = itemsRes.rows.find(r => !(Number(r.qty) > 0));
+          if (zeroQtyItem) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+              success: false,
+              error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty > 0 before Final Submit. Open Draft to add Qty.`
+            });
+          }
           const updRes = await client.query(
             `UPDATE return_batches SET
               "status" = 'submitted', "updatedAt" = $1,
@@ -1849,6 +1863,13 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         itemRows = data.returnBatchItems.filter(it => it.batchId === id);
         if (itemRows.length === 0) {
           return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
+        }
+        const zeroQtyItem = itemRows.find(r => !(Number(r.qty) > 0));
+        if (zeroQtyItem) {
+          return res.status(400).json({
+            success: false,
+            error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty > 0 before Final Submit. Open Draft to add Qty.`
+          });
         }
         updatedBatch = {
           ...data.returnBatches[idx],
@@ -2805,7 +2826,127 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   });
 
-  router.delete("/item-aliases/:id", requireSuperAdmin, async (req, res) => {
+  router.put("/item-aliases/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const rawCanonical = String(req.body?.canonicalItemName || "").trim();
+      const rawAlias = String(req.body?.aliasName || "").trim();
+      if (!rawAlias) {
+        return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
+      }
+
+      const masters = await fetchExistingDbMasters();
+      let updatedAlias = null;
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const curRes = await client.query(`SELECT * FROM return_item_aliases WHERE "id" = $1 FOR UPDATE`, [id]);
+          const cur = curRes.rows[0];
+          if (!cur) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Item alias not found." });
+          }
+
+          const targetCanonicalInput = rawCanonical || cur.canonicalItemName;
+          const matched = (masters.items || []).find(i => i.name.toLowerCase() === targetCanonicalInput.toLowerCase());
+          if (!matched) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: `Item "${targetCanonicalInput}" was not found.` });
+          }
+
+          const displayName = formatAliasDisplayName(rawAlias, matched.name);
+          const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+          if (!cleanAlias) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
+          }
+
+          const updRes = await client.query(
+            `UPDATE return_item_aliases SET
+              "aliasName" = $1, "canonicalItemName" = $2, "displayName" = $3, "category" = $4
+             WHERE "id" = $5 RETURNING *`,
+            [cleanAlias, matched.name, displayName, matched.category || cur.category || "", id]
+          );
+          updatedAlias = updRes.rows[0];
+
+          await client.query(
+            `UPDATE return_batch_items SET
+              "itemName" = $1, "aliasName" = $2, "displayItemName" = $3,
+              "category" = COALESCE(NULLIF($4, ''), "category"),
+              "updatedAt" = $5
+             WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($6))
+               AND LOWER(TRIM(COALESCE("aliasName", ''))) = LOWER(TRIM($7))`,
+            [
+              matched.name, cleanAlias, displayName, matched.category || "", new Date().toISOString(),
+              cur.canonicalItemName, cur.aliasName
+            ]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = (data.returnItemAliases || []).findIndex(a => a.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Item alias not found." });
+        const cur = data.returnItemAliases[idx];
+        const targetCanonicalInput = rawCanonical || cur.canonicalItemName;
+        const matched = (masters.items || []).find(i => i.name.toLowerCase() === targetCanonicalInput.toLowerCase());
+        if (!matched) {
+          return res.status(400).json({ success: false, error: `Item "${targetCanonicalInput}" was not found.` });
+        }
+        const displayName = formatAliasDisplayName(rawAlias, matched.name);
+        const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+        if (!cleanAlias) {
+          return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
+        }
+
+        const oldCanonicalLower = String(cur.canonicalItemName || "").trim().toLowerCase();
+        const oldAliasLower = String(cur.aliasName || "").trim().toLowerCase();
+        updatedAlias = {
+          ...cur,
+          aliasName: cleanAlias,
+          canonicalItemName: matched.name,
+          displayName,
+          category: matched.category || cur.category || ""
+        };
+        data.returnItemAliases[idx] = updatedAlias;
+
+        const now = new Date().toISOString();
+        data.returnBatchItems = (data.returnBatchItems || []).map(it => {
+          if (
+            String(it.itemName || "").trim().toLowerCase() === oldCanonicalLower &&
+            String(it.aliasName || "").trim().toLowerCase() === oldAliasLower
+          ) {
+            return {
+              ...it,
+              itemName: matched.name,
+              aliasName: cleanAlias,
+              displayItemName: displayName,
+              category: matched.category || it.category,
+              updatedAt: now
+            };
+          }
+          return it;
+        });
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "ITEM_ALIAS_UPDATED", aliasId: id });
+      res.json({ success: true, alias: updatedAlias });
+    } catch (err) {
+      console.error("PUT /api/returns/item-aliases/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update item alias." });
+    }
+  });
+
+  router.delete("/item-aliases/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
     try {
       const { id } = req.params;
       if (isPg()) {
