@@ -173,6 +173,7 @@ export default function ReturnDepartmentView({
   const lastQuickAddRef = useRef({ value: "", ts: 0 });
   const prevAliasesRef = useRef(masters?.aliases || []);
   const conditionGroupRef = useRef(null);
+  const tableCellRefs = useRef({});
   const remarksInputRef = useRef(null);
   const [conditionFocused, setConditionFocused] = useState(false);
   const [formError, setFormError] = useState("");
@@ -955,7 +956,36 @@ export default function ReturnDepartmentView({
     );
   };
 
-  const handleCellCtrlD = (e, idx, field) => {
+  const handleCellCtrlD = (e, idx, field, subKey) => {
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const direction = e.shiftKey ? -1 : 1;
+      let nextIdx = -1;
+      for (let i = idx + direction; i >= 0 && i < draftItems.length; i += direction) {
+        if (!draftItems[i]?.locked) {
+          nextIdx = i;
+          break;
+        }
+      }
+      if (nextIdx !== -1) {
+        if (field === "condition") {
+          const targetCond = subKey || draftItems[nextIdx]?.condition || "Fresh";
+          const targetEl =
+            tableCellRefs.current[`${nextIdx}:condition:${targetCond}`] ||
+            tableCellRefs.current[`${nextIdx}:condition:Fresh`];
+          targetEl?.focus();
+        } else {
+          const targetEl = tableCellRefs.current[`${nextIdx}:${field}`];
+          if (targetEl) {
+            targetEl.focus();
+            if (typeof targetEl.select === "function") targetEl.select();
+          }
+        }
+      }
+      return;
+    }
+
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "d") return;
     e.preventDefault();
     e.stopPropagation();
@@ -2045,6 +2075,9 @@ export default function ReturnDepartmentView({
                               </td>
                               <td>
                                 <input
+                                  ref={el => {
+                                    tableCellRefs.current[`${idx}:qty`] = el;
+                                  }}
                                   type="number"
                                   min="0.01"
                                   step="any"
@@ -2059,22 +2092,28 @@ export default function ReturnDepartmentView({
                                       ? { borderColor: "#f59e0b", boxShadow: "0 0 0 1px rgba(245, 158, 11, 0.3)" }
                                       : undefined
                                   }
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Qty down"}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Qty row • Ctrl+D = Fill down"}
                                 />
                               </td>
                               <td>
                                 <div
                                   style={{ display: "flex", gap: "4px" }}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Condition down"}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition", row.condition)}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Condition row • Ctrl+D = Fill down"}
                                 >
                                   {["Fresh", "Damage"].map(cond => (
                                     <button
                                       key={cond}
+                                      ref={el => {
+                                        tableCellRefs.current[`${idx}:condition:${cond}`] = el;
+                                      }}
                                       type="button"
                                       disabled={isLocked}
-                                      onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
-                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
+                                      onClick={e => {
+                                        e.currentTarget.focus();
+                                        handleUpdateDraftItemField(idx, "condition", cond);
+                                      }}
+                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition", cond)}
                                       className="btn btn-sm"
                                       style={{
                                         padding: "3px 8px",
@@ -2099,6 +2138,9 @@ export default function ReturnDepartmentView({
                               </td>
                               <td>
                                 <input
+                                  ref={el => {
+                                    tableCellRefs.current[`${idx}:remarks`] = el;
+                                  }}
                                   type="text"
                                   className="form-control form-control-sm"
                                   value={row.remarks || ""}
@@ -2106,7 +2148,7 @@ export default function ReturnDepartmentView({
                                   disabled={isLocked}
                                   onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
                                   onKeyDown={e => handleCellCtrlD(e, idx, "remarks")}
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Remarks down"}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Remarks row • Ctrl+D = Fill down"}
                                 />
                               </td>
                               <td style={{ textAlign: "center" }}>
