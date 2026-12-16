@@ -237,89 +237,43 @@ export default function ReturnRejectionWorkspace({
     }
   };
 
-  const handleAddCustomParty = async (payload) => {
+  const mutateReturnResource = async (url, method, payload, fallbackError) => {
     try {
-      const res = await authFetch("/api/returns/custom-parties", {
-        method: "POST",
-        body: JSON.stringify(payload)
+      const res = await authFetch(url, {
+        method,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {})
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to add new party." };
+        return { success: false, error: data.error || fallbackError };
       }
       await loadSystemData(true);
       return data;
     } catch (err) {
-      return { success: false, error: err.message || "Failed to add new party." };
+      return { success: false, error: err.message || fallbackError };
     }
   };
 
-  const handleAddCustomItem = async (payload) => {
-    try {
-      const res = await authFetch("/api/returns/custom-items", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to add new item." };
-      }
-      await loadSystemData(true);
-      return data;
-    } catch (err) {
-      return { success: false, error: err.message || "Failed to add new item." };
-    }
-  };
+  const handleAddCustomParty = (payload) =>
+    mutateReturnResource("/api/returns/custom-parties", "POST", payload, "Failed to add new party.");
 
-  const handleAddItemAlias = async (payload) => {
-    try {
-      const res = await authFetch("/api/returns/item-aliases", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to save item alias." };
-      }
-      await loadSystemData(true);
-      return data;
-    } catch (err) {
-      return { success: false, error: err.message || "Failed to save item alias." };
-    }
-  };
+  const handleUpdateCustomParty = (id, payload) =>
+    mutateReturnResource(`/api/returns/custom-parties/${encodeURIComponent(id)}`, "PUT", payload, "Failed to update new party.");
 
-  const handleUpdateItemAlias = async (id, payload) => {
-    try {
-      const res = await authFetch(`/api/returns/item-aliases/${encodeURIComponent(id)}`, {
-        method: "PUT",
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to update item alias." };
-      }
-      await loadSystemData(true);
-      return data;
-    } catch (err) {
-      return { success: false, error: err.message || "Failed to update item alias." };
-    }
-  };
+  const handleAddCustomItem = (payload) =>
+    mutateReturnResource("/api/returns/custom-items", "POST", payload, "Failed to add new item.");
 
-  const handleDeleteItemAlias = async (id) => {
-    try {
-      const res = await authFetch(`/api/returns/item-aliases/${encodeURIComponent(id)}`, {
-        method: "DELETE"
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Failed to delete item alias." };
-      }
-      await loadSystemData(true);
-      return data;
-    } catch (err) {
-      return { success: false, error: err.message || "Failed to delete item alias." };
-    }
-  };
+  const handleUpdateCustomItem = (id, payload) =>
+    mutateReturnResource(`/api/returns/custom-items/${encodeURIComponent(id)}`, "PUT", payload, "Failed to update new item.");
+
+  const handleAddItemAlias = (payload) =>
+    mutateReturnResource("/api/returns/item-aliases", "POST", payload, "Failed to save item alias.");
+
+  const handleUpdateItemAlias = (id, payload) =>
+    mutateReturnResource(`/api/returns/item-aliases/${encodeURIComponent(id)}`, "PUT", payload, "Failed to update item alias.");
+
+  const handleDeleteItemAlias = (id) =>
+    mutateReturnResource(`/api/returns/item-aliases/${encodeURIComponent(id)}`, "DELETE", undefined, "Failed to delete item alias.");
 
   const pendingMergeCount =
     (masters.customParties || []).filter(p => p.status === "pending").length +
@@ -404,6 +358,16 @@ export default function ReturnRejectionWorkspace({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setAdminSubView("return_dept");
+                  handleNavigateReturnPage("names", null);
+                }}
+                className={`btn btn-sm ${adminSubView === "return_dept" && effectivePageMode === "names" ? "btn-primary" : "btn-secondary"}`}
+              >
+                🏷️ Names &amp; Aliases
+              </button>
+              <button
+                type="button"
                 onClick={() => setAdminSubView("rejection_dept")}
                 className={`btn btn-sm ${adminSubView === "rejection_dept" ? "btn-primary" : "btn-secondary"}`}
               >
@@ -482,7 +446,9 @@ export default function ReturnRejectionWorkspace({
           onDeleteBatch={handleDeleteBatch}
           onMarkNotificationsRead={handleMarkNotificationsRead}
           onAddCustomParty={handleAddCustomParty}
+          onUpdateCustomParty={handleUpdateCustomParty}
           onAddCustomItem={handleAddCustomItem}
+          onUpdateCustomItem={handleUpdateCustomItem}
           onAddItemAlias={handleAddItemAlias}
           onUpdateItemAlias={handleUpdateItemAlias}
           onDeleteItemAlias={handleDeleteItemAlias}

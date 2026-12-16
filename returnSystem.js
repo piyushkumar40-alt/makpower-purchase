@@ -2764,6 +2764,169 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     }
   });
 
+  router.put("/custom-parties/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const cleanName = String(req.body?.name || "").trim();
+      const city = String(req.body?.city || "").trim();
+      const state = String(req.body?.state || "").trim();
+      const phone = String(req.body?.phone || "").trim();
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Party Name cannot be empty." });
+      }
+
+      let updatedParty = null;
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const curRes = await client.query(`SELECT * FROM return_custom_parties WHERE "id" = $1 FOR UPDATE`, [id]);
+          const cur = curRes.rows[0];
+          if (!cur) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom party not found." });
+          }
+          if (cur.status !== "pending") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Already merged or approved parties cannot be renamed here." });
+          }
+          const updRes = await client.query(
+            `UPDATE return_custom_parties SET "name" = $1, "city" = $2, "state" = $3, "phone" = $4 WHERE "id" = $5 RETURNING *`,
+            [cleanName, city, state, phone, id]
+          );
+          updatedParty = updRes.rows[0];
+          if (cur.name.trim().toLowerCase() !== cleanName.toLowerCase() || cur.name.trim() !== cleanName) {
+            await client.query(
+              `UPDATE return_batches SET "partyName" = $1 WHERE LOWER(TRIM("partyName")) = LOWER(TRIM($2))`,
+              [cleanName, cur.name]
+            );
+            await client.query(
+              `UPDATE return_notifications SET "partyName" = $1 WHERE LOWER(TRIM("partyName")) = LOWER(TRIM($2))`,
+              [cleanName, cur.name]
+            );
+          }
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = (data.returnCustomParties || []).findIndex(c => c.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Custom party not found." });
+        const cur = data.returnCustomParties[idx];
+        if (cur.status !== "pending") {
+          return res.status(400).json({ success: false, error: "Already merged or approved parties cannot be renamed here." });
+        }
+        const oldLower = String(cur.name || "").trim().toLowerCase();
+        updatedParty = { ...cur, name: cleanName, city, state, phone };
+        data.returnCustomParties[idx] = updatedParty;
+        data.returnBatches = (data.returnBatches || []).map(b =>
+          String(b.partyName || "").trim().toLowerCase() === oldLower ? { ...b, partyName: cleanName } : b
+        );
+        data.returnNotifications = (data.returnNotifications || []).map(n =>
+          String(n.partyName || "").trim().toLowerCase() === oldLower ? { ...n, partyName: cleanName } : n
+        );
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_PARTY_UPDATED", partyId: id });
+      res.json({ success: true, party: updatedParty });
+    } catch (err) {
+      console.error("PUT /api/returns/custom-parties/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update new party." });
+    }
+  });
+
+  router.put("/custom-items/:id", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const { id } = req.params;
+      const cleanName = String(req.body?.name || "").trim();
+      const rawCat = String(req.body?.category || "").trim();
+      const category = normalizeFgCategoryValue(rawCat, cleanName) || rawCat || "General";
+      const unit = String(req.body?.unit || "Pcs").trim() || "Pcs";
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Item Name cannot be empty." });
+      }
+
+      let updatedItem = null;
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const curRes = await client.query(`SELECT * FROM return_custom_items WHERE "id" = $1 FOR UPDATE`, [id]);
+          const cur = curRes.rows[0];
+          if (!cur) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom item not found." });
+          }
+          if (cur.status !== "pending") {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Already merged or approved items cannot be renamed here." });
+          }
+          const updRes = await client.query(
+            `UPDATE return_custom_items SET "name" = $1, "category" = $2, "unit" = $3 WHERE "id" = $4 RETURNING *`,
+            [cleanName, category, unit, id]
+          );
+          updatedItem = updRes.rows[0];
+          await client.query(
+            `UPDATE return_batch_items SET
+              "itemName" = $1,
+              "displayItemName" = CASE
+                WHEN COALESCE(TRIM("aliasName"), '') <> '' THEN TRIM("aliasName") || '/' || $1
+                ELSE $1
+              END,
+              "category" = $2,
+              "updatedAt" = $3
+             WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($4))`,
+            [cleanName, category, new Date().toISOString(), cur.name]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const idx = (data.returnCustomItems || []).findIndex(c => c.id === id);
+        if (idx === -1) return res.status(404).json({ success: false, error: "Custom item not found." });
+        const cur = data.returnCustomItems[idx];
+        if (cur.status !== "pending") {
+          return res.status(400).json({ success: false, error: "Already merged or approved items cannot be renamed here." });
+        }
+        const oldLower = String(cur.name || "").trim().toLowerCase();
+        updatedItem = { ...cur, name: cleanName, category, unit };
+        data.returnCustomItems[idx] = updatedItem;
+        const now = new Date().toISOString();
+        data.returnBatchItems = (data.returnBatchItems || []).map(it => {
+          if (String(it.itemName || "").trim().toLowerCase() === oldLower) {
+            return {
+              ...it,
+              itemName: cleanName,
+              displayItemName: it.aliasName ? formatAliasDisplayName(it.aliasName, cleanName) : cleanName,
+              category,
+              updatedAt: now
+            };
+          }
+          return it;
+        });
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_ITEM_UPDATED", itemId: id });
+      res.json({ success: true, item: updatedItem });
+    } catch (err) {
+      console.error("PUT /api/returns/custom-items/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to update new item." });
+    }
+  });
+
   router.post("/item-aliases", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
     try {
       const rawCanonical = String(req.body?.canonicalItemName || "").trim();

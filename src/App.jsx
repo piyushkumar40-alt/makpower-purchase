@@ -629,7 +629,7 @@ export default function App() {
         const r = (u.role || "").toLowerCase();
         const d = (u.designation || "").toLowerCase();
         if (r === "return_dept" || r === "rejection_dept" || u.isReturnSystemUser) {
-          if (savedView === "returns-new" || savedView === "returns-drafts" || savedView === "returns") return savedView;
+          if (savedView === "returns-new" || savedView === "returns-drafts" || savedView === "returns-names" || savedView === "returns") return savedView;
           return "returns";
         }
         if (r === "superadmin") return "admin";
@@ -4520,6 +4520,16 @@ const cancelRequests = async (requestIds, reason = "") => {
                     >
                       Drafts
                     </button>
+                    <button
+                      onClick={() => {
+                        setReturnEditBatchId(null);
+                        setActiveView("returns-names");
+                      }}
+                      className={`nav-tab-item ${activeView === "returns-names" ? "active" : ""}`}
+                      style={{ color: "#a78bfa", fontWeight: 700 }}
+                    >
+                      Names &amp; Aliases
+                    </button>
                   </>
                 )}
               </>
@@ -5124,6 +5134,12 @@ const cancelRequests = async (requestIds, reason = "") => {
                       >
                         <FileText size={18} /> <span>Drafts</span>
                       </button>
+                      <button
+                        onClick={() => { setReturnEditBatchId(null); setActiveView("returns-names"); setMobileMenuOpen(false); }}
+                        className={`mobile-nav-item ${activeView === "returns-names" ? "active" : ""}`}
+                      >
+                        <Layers size={18} /> <span>Names &amp; Aliases</span>
+                      </button>
                     </>
                   )}
                 </>
@@ -5573,24 +5589,25 @@ const cancelRequests = async (requestIds, reason = "") => {
           />
         )}
 
-        {(activeView === "returns" || activeView === "returns-new" || activeView === "returns-drafts") && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
+        {(activeView === "returns" || activeView === "returns-new" || activeView === "returns-drafts" || activeView === "returns-names") && currentUser && (currentUser.role === "superadmin" || isReturnSystemAccount(currentUser)) && (
           <div style={{ flex: 1, padding: "24px", maxWidth: "1400px", margin: "0 auto", width: "100%" }}>
             <ReturnRejectionWorkspace
               currentUser={currentUser}
-              pageMode={activeView === "returns-new" ? "create" : "home"}
+              pageMode={activeView === "returns-new" ? "create" : activeView === "returns-names" ? "names" : "home"}
               initialStatusTab={activeView === "returns-drafts" ? "draft" : "all"}
               editBatchId={returnEditBatchId}
               onNavigatePage={(mode, draftId = null) => {
                 setReturnEditBatchId(draftId);
                 if (mode === "create") setActiveView("returns-new");
                 else if (mode === "drafts") setActiveView("returns-drafts");
+                else if (mode === "names") setActiveView("returns-names");
                 else setActiveView("returns");
               }}
             />
           </div>
         )}
 
-        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns", "returns-new", "returns-drafts"].includes(activeView))) && (
+        {(activeView === "dashboard" || (currentUser && !isReturnSystemAccount(currentUser) && !["login", "home", "requester", "nitin", "rahul", "coordinator", "owner", "admin", "crm", "itemcatalog", "itemdetail", "ims", "returns", "returns-new", "returns-drafts", "returns-names"].includes(activeView))) && (
           <PurchaserDashboard 
             onRefreshData={handleRefreshAllData}
             isRefreshingData={isRefreshingData}

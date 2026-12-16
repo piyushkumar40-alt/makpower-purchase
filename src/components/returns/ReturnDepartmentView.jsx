@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import CustomSelect from "../CustomSelect";
 import { downloadReturnBatchPdf, getDraftPendencyInfo } from "./returnPdfExport";
+import ReturnNamesManagerView from "./ReturnNamesManagerView";
 
 function getTodayDateStr() {
   const d = new Date();
@@ -95,7 +96,9 @@ export default function ReturnDepartmentView({
   onDeleteBatch,
   onMarkNotificationsRead,
   onAddCustomParty,
+  onUpdateCustomParty,
   onAddCustomItem,
+  onUpdateCustomItem,
   onAddItemAlias,
   onUpdateItemAlias,
   onDeleteItemAlias
@@ -1407,6 +1410,23 @@ export default function ReturnDepartmentView({
     </div>
   );
 
+  // ==================== NAMES & ALIASES PAGE ====================
+  if (pageMode === "names") {
+    return (
+      <ReturnNamesManagerView
+        masters={masters}
+        onNavigatePage={onNavigatePage}
+        onAddCustomParty={onAddCustomParty}
+        onUpdateCustomParty={onUpdateCustomParty}
+        onAddCustomItem={onAddCustomItem}
+        onUpdateCustomItem={onUpdateCustomItem}
+        onAddItemAlias={onAddItemAlias}
+        onUpdateItemAlias={onUpdateItemAlias}
+        onDeleteItemAlias={onDeleteItemAlias}
+      />
+    );
+  }
+
   // ==================== SEPARATE CREATE / EDIT PAGE ====================
   if (pageMode === "create") {
     return (
@@ -1623,6 +1643,378 @@ export default function ReturnDepartmentView({
                   Add Opened / Checked Items
                 </div>
               </div>
+
+              {draftItems.length > 0 && (
+                <div style={{ marginBottom: "16px" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      padding: "10px 12px",
+                      marginBottom: "8px",
+                      borderRadius: "10px",
+                      background: selectedIdSet.size > 0 ? "rgba(56, 189, 248, 0.1)" : "rgba(148, 163, 184, 0.08)",
+                      border: selectedIdSet.size > 0 ? "1px solid rgba(56, 189, 248, 0.4)" : "1px solid var(--border-glass)"
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.8rem" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 700, margin: 0 }}>
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={allRowsSelected}
+                          onChange={handleToggleSelectAllRows}
+                          style={{ width: "15px", height: "15px", cursor: "pointer" }}
+                        />
+                        <span>
+                          {selectedIdSet.size > 0
+                            ? `${selectedIdSet.size} of ${editableDraftItems.length} selected`
+                            : "Select Multiple Rows"}
+                        </span>
+                      </label>
+                      {selectedIdSet.size > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => setSelectedRowIds([])}
+                          style={{ padding: "2px 8px", fontSize: "0.74rem" }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                      <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
+                        Tip: Use <strong>Ctrl + D</strong> in Qty, Condition, or Remarks to fill down
+                      </span>
+                    </div>
+
+                    {selectedIdSet.size > 0 && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            className="form-control form-control-sm"
+                            placeholder="Bulk Qty"
+                            value={bulkQtyInput}
+                            onChange={e => setBulkQtyInput(e.target.value)}
+                            style={{ width: "86px" }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => {
+                              const n = Number(bulkQtyInput);
+                              if (Number.isFinite(n) && n > 0) {
+                                handleBulkApplyField("qty", n);
+                                setBulkQtyInput("");
+                              }
+                            }}
+                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          >
+                            Apply Qty
+                          </button>
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => handleBulkApplyField("condition", "Fresh")}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              background: "rgba(16, 185, 129, 0.16)",
+                              border: "1px solid #10b981",
+                              color: "#10b981"
+                            }}
+                          >
+                            Set Fresh
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => handleBulkApplyField("condition", "Damage")}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              background: "rgba(239, 68, 68, 0.16)",
+                              border: "1px solid #ef4444",
+                              color: "#ef4444"
+                            }}
+                          >
+                            Set Damage
+                          </button>
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <input
+                            type="text"
+                            className="form-control form-control-sm"
+                            placeholder="Bulk Remarks"
+                            value={bulkRemarksInput}
+                            onChange={e => setBulkRemarksInput(e.target.value)}
+                            style={{ width: "130px" }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => {
+                              handleBulkApplyField("remarks", bulkRemarksInput.trim());
+                              setBulkRemarksInput("");
+                            }}
+                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          >
+                            Apply Remarks
+                          </button>
+                        </div>
+
+                        {selectedIdSet.size >= 2 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => handleFillDownSelected(["qty", "condition", "remarks"])}
+                            title="Copy Qty, Condition, and Remarks from first selected row down to all selected rows (Ctrl+D)"
+                            style={{ padding: "4px 10px", fontSize: "0.75rem", fontWeight: 700 }}
+                          >
+                            Fill Down (Ctrl+D)
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={handleBulkRemoveSelected}
+                          title="Remove selected rows"
+                          style={{ color: "#ef4444", padding: "4px 8px", fontSize: "0.75rem" }}
+                        >
+                          <Trash2 size={13} /> Delete ({selectedIdSet.size})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    style={{ overflowX: "auto" }}
+                    onKeyDown={e => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedIdSet.size >= 2) {
+                        e.preventDefault();
+                        handleFillDownSelected(["qty", "condition", "remarks"]);
+                      }
+                    }}
+                  >
+                    <table className="table table-sm align-middle" style={{ marginBottom: 0 }}>
+                      <thead>
+                        <tr>
+                          <th style={{ width: "38px", textAlign: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={allRowsSelected}
+                              onChange={handleToggleSelectAllRows}
+                              title="Select / Deselect All"
+                              style={{ width: "15px", height: "15px", cursor: "pointer" }}
+                            />
+                          </th>
+                          <th>#</th>
+                          <th>Item Name</th>
+                          <th>Category</th>
+                          <th style={{ width: "120px" }}>Qty</th>
+                          <th style={{ width: "165px" }}>Condition</th>
+                          <th>Remarks</th>
+                          <th style={{ width: "60px", textAlign: "center" }}>Remove</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {draftItems.map((row, idx) => {
+                          const isSelected = selectedIdSet.has(row.id);
+                          const isLocked = Boolean(row.locked);
+                          return (
+                            <tr
+                              key={row.id || idx}
+                              style={isSelected ? { backgroundColor: "rgba(56, 189, 248, 0.08)" } : undefined}
+                            >
+                              <td style={{ textAlign: "center" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  disabled={isLocked}
+                                  onChange={e => handleToggleRowSelection(idx, row.id, e.nativeEvent?.shiftKey)}
+                                  onClick={e => {
+                                    if (!isLocked && e.shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
+                                      e.preventDefault();
+                                      handleToggleRowSelection(idx, row.id, true);
+                                    }
+                                  }}
+                                  title={isLocked ? "Locked after Final Submit" : "Select row (Shift+Click for range)"}
+                                  style={{ width: "15px", height: "15px", cursor: isLocked ? "not-allowed" : "pointer" }}
+                                />
+                              </td>
+                              <td>{idx + 1}</td>
+                              <td style={{ fontWeight: 600 }}>
+                                {editingRowAliasIdx === idx && !isLocked ? (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <input
+                                      type="text"
+                                      className="form-control form-control-sm"
+                                      placeholder={`Diff name for ${row.itemName} (blank = none)`}
+                                      value={editingRowAliasValue}
+                                      onChange={e => setEditingRowAliasValue(e.target.value)}
+                                      onKeyDown={e => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          handleSaveInlineRowAlias(idx);
+                                        } else if (e.key === "Escape") {
+                                          setEditingRowAliasIdx(null);
+                                        }
+                                      }}
+                                      autoFocus
+                                      style={{ maxWidth: "180px" }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      onClick={() => handleSaveInlineRowAlias(idx)}
+                                      style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-secondary"
+                                      onClick={() => setEditingRowAliasIdx(null)}
+                                      style={{ padding: "2px 6px", fontSize: "0.72rem" }}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                    <div>
+                                      <div>{row.displayItemName || row.itemName}</div>
+                                      {row.aliasName && (
+                                        <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                          DB Item: {row.itemName}
+                                        </div>
+                                      )}
+                                    </div>
+                                    {!isLocked && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-secondary"
+                                        onClick={() => {
+                                          setEditingRowAliasIdx(idx);
+                                          setEditingRowAliasValue(row.aliasName || "");
+                                        }}
+                                        title={`Add or edit different name for ${row.itemName}`}
+                                        style={{ padding: "1px 6px", fontSize: "0.68rem", opacity: 0.85 }}
+                                      >
+                                        <Tag size={10} /> {row.aliasName ? "Edit Name" : "+ Alias"}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
+                                  {row.category || "—"}
+                                </span>
+                              </td>
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  className="form-control form-control-sm"
+                                  placeholder="Qty"
+                                  value={row.qty === 0 ? "" : row.qty}
+                                  disabled={isLocked}
+                                  onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
+                                  style={
+                                    !isLocked && !(Number(row.qty) > 0)
+                                      ? { borderColor: "#f59e0b", boxShadow: "0 0 0 1px rgba(245, 158, 11, 0.3)" }
+                                      : undefined
+                                  }
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Qty down"}
+                                />
+                              </td>
+                              <td>
+                                <div
+                                  style={{ display: "flex", gap: "4px" }}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Condition down"}
+                                >
+                                  {["Fresh", "Damage"].map(cond => (
+                                    <button
+                                      key={cond}
+                                      type="button"
+                                      disabled={isLocked}
+                                      onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
+                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
+                                      className="btn btn-sm"
+                                      style={{
+                                        padding: "3px 8px",
+                                        fontSize: "0.75rem",
+                                        fontWeight: 700,
+                                        opacity: isLocked && row.condition !== cond ? 0.45 : 1,
+                                        background: row.condition === cond
+                                          ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
+                                          : "transparent",
+                                        border: row.condition === cond
+                                          ? (cond === "Fresh" ? "1px solid #10b981" : "1px solid #ef4444")
+                                          : "1px solid var(--border-glass)",
+                                        color: row.condition === cond
+                                          ? (cond === "Fresh" ? "#10b981" : "#ef4444")
+                                          : "var(--text-muted)"
+                                      }}
+                                    >
+                                      {cond}
+                                    </button>
+                                  ))}
+                                </div>
+                              </td>
+                              <td>
+                                <input
+                                  type="text"
+                                  className="form-control form-control-sm"
+                                  value={row.remarks || ""}
+                                  placeholder="Remarks"
+                                  disabled={isLocked}
+                                  onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "remarks")}
+                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Remarks down"}
+                                />
+                              </td>
+                              <td style={{ textAlign: "center" }}>
+                                {isLocked ? (
+                                  <span className="badge" style={{ background: "rgba(148, 163, 184, 0.14)", color: "var(--text-muted)", fontSize: "0.7rem" }}>
+                                    <Lock size={11} />
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleRemoveDraftItem(idx)}
+                                    title="Remove item"
+                                    style={{ color: "#ef4444", padding: "4px 8px" }}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
                 <div>
@@ -1842,378 +2234,6 @@ export default function ReturnDepartmentView({
                   </button>
                 </div>
               </div>
-
-              {draftItems.length > 0 && (
-                <div style={{ marginTop: "16px" }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      padding: "10px 12px",
-                      marginBottom: "8px",
-                      borderRadius: "10px",
-                      background: selectedIdSet.size > 0 ? "rgba(56, 189, 248, 0.1)" : "rgba(148, 163, 184, 0.08)",
-                      border: selectedIdSet.size > 0 ? "1px solid rgba(56, 189, 248, 0.4)" : "1px solid var(--border-glass)"
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "0.8rem" }}>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 700, margin: 0 }}>
-                        <input
-                          ref={selectAllCheckboxRef}
-                          type="checkbox"
-                          checked={allRowsSelected}
-                          onChange={handleToggleSelectAllRows}
-                          style={{ width: "15px", height: "15px", cursor: "pointer" }}
-                        />
-                        <span>
-                          {selectedIdSet.size > 0
-                            ? `${selectedIdSet.size} of ${editableDraftItems.length} selected`
-                            : "Select Multiple Rows"}
-                        </span>
-                      </label>
-                      {selectedIdSet.size > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
-                          onClick={() => setSelectedRowIds([])}
-                          style={{ padding: "2px 8px", fontSize: "0.74rem" }}
-                        >
-                          Clear
-                        </button>
-                      )}
-                      <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
-                        Tip: Use <strong>Ctrl + D</strong> in Qty, Condition, or Remarks to fill down
-                      </span>
-                    </div>
-
-                    {selectedIdSet.size > 0 && (
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="any"
-                            className="form-control form-control-sm"
-                            placeholder="Bulk Qty"
-                            value={bulkQtyInput}
-                            onChange={e => setBulkQtyInput(e.target.value)}
-                            style={{ width: "86px" }}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-secondary"
-                            onClick={() => {
-                              const n = Number(bulkQtyInput);
-                              if (Number.isFinite(n) && n > 0) {
-                                handleBulkApplyField("qty", n);
-                                setBulkQtyInput("");
-                              }
-                            }}
-                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
-                          >
-                            Apply Qty
-                          </button>
-                        </div>
-
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleBulkApplyField("condition", "Fresh")}
-                            style={{
-                              padding: "4px 8px",
-                              fontSize: "0.75rem",
-                              fontWeight: 700,
-                              background: "rgba(16, 185, 129, 0.16)",
-                              border: "1px solid #10b981",
-                              color: "#10b981"
-                            }}
-                          >
-                            Set Fresh
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleBulkApplyField("condition", "Damage")}
-                            style={{
-                              padding: "4px 8px",
-                              fontSize: "0.75rem",
-                              fontWeight: 700,
-                              background: "rgba(239, 68, 68, 0.16)",
-                              border: "1px solid #ef4444",
-                              color: "#ef4444"
-                            }}
-                          >
-                            Set Damage
-                          </button>
-                        </div>
-
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                          <input
-                            type="text"
-                            className="form-control form-control-sm"
-                            placeholder="Bulk Remarks"
-                            value={bulkRemarksInput}
-                            onChange={e => setBulkRemarksInput(e.target.value)}
-                            style={{ width: "130px" }}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-secondary"
-                            onClick={() => {
-                              handleBulkApplyField("remarks", bulkRemarksInput.trim());
-                              setBulkRemarksInput("");
-                            }}
-                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
-                          >
-                            Apply Remarks
-                          </button>
-                        </div>
-
-                        {selectedIdSet.size >= 2 && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => handleFillDownSelected(["qty", "condition", "remarks"])}
-                            title="Copy Qty, Condition, and Remarks from first selected row down to all selected rows (Ctrl+D)"
-                            style={{ padding: "4px 10px", fontSize: "0.75rem", fontWeight: 700 }}
-                          >
-                            Fill Down (Ctrl+D)
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
-                          onClick={handleBulkRemoveSelected}
-                          title="Remove selected rows"
-                          style={{ color: "#ef4444", padding: "4px 8px", fontSize: "0.75rem" }}
-                        >
-                          <Trash2 size={13} /> Delete ({selectedIdSet.size})
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div
-                    style={{ overflowX: "auto" }}
-                    onKeyDown={e => {
-                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedIdSet.size >= 2) {
-                        e.preventDefault();
-                        handleFillDownSelected(["qty", "condition", "remarks"]);
-                      }
-                    }}
-                  >
-                    <table className="table table-sm align-middle" style={{ marginBottom: 0 }}>
-                      <thead>
-                        <tr>
-                          <th style={{ width: "38px", textAlign: "center" }}>
-                            <input
-                              type="checkbox"
-                              checked={allRowsSelected}
-                              onChange={handleToggleSelectAllRows}
-                              title="Select / Deselect All"
-                              style={{ width: "15px", height: "15px", cursor: "pointer" }}
-                            />
-                          </th>
-                          <th>#</th>
-                          <th>Item Name</th>
-                          <th>Category</th>
-                          <th style={{ width: "110px" }}>Qty</th>
-                          <th style={{ width: "165px" }}>Condition</th>
-                          <th>Remarks</th>
-                          <th style={{ width: "60px", textAlign: "center" }}>Remove</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {draftItems.map((row, idx) => {
-                          const isSelected = selectedIdSet.has(row.id);
-                          const isLocked = Boolean(row.locked);
-                          return (
-                            <tr
-                              key={row.id || idx}
-                              style={isSelected ? { backgroundColor: "rgba(56, 189, 248, 0.08)" } : undefined}
-                            >
-                              <td style={{ textAlign: "center" }}>
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  disabled={isLocked}
-                                  onChange={e => handleToggleRowSelection(idx, row.id, e.nativeEvent?.shiftKey)}
-                                  onClick={e => {
-                                    if (!isLocked && e.shiftKey && lastSelectedIdxRef.current !== null && lastSelectedIdxRef.current !== idx) {
-                                      e.preventDefault();
-                                      handleToggleRowSelection(idx, row.id, true);
-                                    }
-                                  }}
-                                  title={isLocked ? "Locked after Final Submit" : "Select row (Shift+Click for range)"}
-                                  style={{ width: "15px", height: "15px", cursor: isLocked ? "not-allowed" : "pointer" }}
-                                />
-                              </td>
-                              <td>{idx + 1}</td>
-                              <td style={{ fontWeight: 600 }}>
-                                {editingRowAliasIdx === idx && !isLocked ? (
-                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                    <input
-                                      type="text"
-                                      className="form-control form-control-sm"
-                                      placeholder={`Diff name for ${row.itemName} (blank = none)`}
-                                      value={editingRowAliasValue}
-                                      onChange={e => setEditingRowAliasValue(e.target.value)}
-                                      onKeyDown={e => {
-                                        if (e.key === "Enter") {
-                                          e.preventDefault();
-                                          handleSaveInlineRowAlias(idx);
-                                        } else if (e.key === "Escape") {
-                                          setEditingRowAliasIdx(null);
-                                        }
-                                      }}
-                                      autoFocus
-                                      style={{ maxWidth: "180px" }}
-                                    />
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-primary"
-                                      onClick={() => handleSaveInlineRowAlias(idx)}
-                                      style={{ padding: "2px 8px", fontSize: "0.72rem" }}
-                                    >
-                                      Save
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-secondary"
-                                      onClick={() => setEditingRowAliasIdx(null)}
-                                      style={{ padding: "2px 6px", fontSize: "0.72rem" }}
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                    <div>
-                                      <div>{row.displayItemName || row.itemName}</div>
-                                      {row.aliasName && (
-                                        <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                                          DB Item: {row.itemName}
-                                        </div>
-                                      )}
-                                    </div>
-                                    {!isLocked && (
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm btn-secondary"
-                                        onClick={() => {
-                                          setEditingRowAliasIdx(idx);
-                                          setEditingRowAliasValue(row.aliasName || "");
-                                        }}
-                                        title={`Add or edit different name for ${row.itemName}`}
-                                        style={{ padding: "1px 6px", fontSize: "0.68rem", opacity: 0.85 }}
-                                      >
-                                        <Tag size={10} /> {row.aliasName ? "Edit Name" : "+ Alias"}
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </td>
-                              <td>
-                                <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
-                                  {row.category || "—"}
-                                </span>
-                              </td>
-                              <td>
-                                <input
-                                  type="number"
-                                  min="0.01"
-                                  step="any"
-                                  className="form-control form-control-sm"
-                                  placeholder="Enter Qty"
-                                  value={row.qty === 0 ? "" : row.qty}
-                                  disabled={isLocked}
-                                  onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
-                                  style={
-                                    !isLocked && !(Number(row.qty) > 0)
-                                      ? { borderColor: "#f59e0b", boxShadow: "0 0 0 1px rgba(245, 158, 11, 0.3)" }
-                                      : undefined
-                                  }
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Qty down"}
-                                />
-                              </td>
-                              <td>
-                                <div
-                                  style={{ display: "flex", gap: "4px" }}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Condition down"}
-                                >
-                                  {["Fresh", "Damage"].map(cond => (
-                                    <button
-                                      key={cond}
-                                      type="button"
-                                      disabled={isLocked}
-                                      onClick={() => handleUpdateDraftItemField(idx, "condition", cond)}
-                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition")}
-                                      className="btn btn-sm"
-                                      style={{
-                                        padding: "3px 8px",
-                                        fontSize: "0.75rem",
-                                        fontWeight: 700,
-                                        opacity: isLocked && row.condition !== cond ? 0.45 : 1,
-                                        background: row.condition === cond
-                                          ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
-                                          : "transparent",
-                                        border: row.condition === cond
-                                          ? (cond === "Fresh" ? "1px solid #10b981" : "1px solid #ef4444")
-                                          : "1px solid var(--border-glass)",
-                                        color: row.condition === cond
-                                          ? (cond === "Fresh" ? "#10b981" : "#ef4444")
-                                          : "var(--text-muted)"
-                                      }}
-                                    >
-                                      {cond}
-                                    </button>
-                                  ))}
-                                </div>
-                              </td>
-                              <td>
-                                <input
-                                  type="text"
-                                  className="form-control form-control-sm"
-                                  value={row.remarks || ""}
-                                  placeholder="Remarks"
-                                  disabled={isLocked}
-                                  onChange={e => handleUpdateDraftItemField(idx, "remarks", e.target.value)}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "remarks")}
-                                  title={isLocked ? "Locked after Final Submit" : "Press Ctrl+D to fill Remarks down"}
-                                />
-                              </td>
-                              <td style={{ textAlign: "center" }}>
-                                {isLocked ? (
-                                  <span className="badge" style={{ background: "rgba(148, 163, 184, 0.14)", color: "var(--text-muted)", fontSize: "0.7rem" }}>
-                                    <Lock size={11} />
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-secondary"
-                                    onClick={() => handleRemoveDraftItem(idx)}
-                                    title="Remove item"
-                                    style={{ color: "#ef4444", padding: "4px 8px" }}
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
 
               <div
                 style={{
