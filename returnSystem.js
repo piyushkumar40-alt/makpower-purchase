@@ -119,6 +119,39 @@ function cleanReturnItemCategory(category, itemName = "") {
   return str;
 }
 
+function formatAliasDisplayName(aliasName, canonicalName) {
+  const cleanCanonical = String(canonicalName || "").trim();
+  let cleanAlias = String(aliasName || "").trim();
+  if (!cleanAlias) return cleanCanonical;
+  if (!cleanCanonical) return cleanAlias;
+  const suffix = `/${cleanCanonical}`;
+  if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
+    cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
+  }
+  cleanAlias = cleanAlias.replace(/\/+$/, "").trim();
+  if (!cleanAlias) return cleanCanonical;
+  return `${cleanAlias}/${cleanCanonical}`;
+}
+
+function normalizeCustomItem(it) {
+  if (!it) return null;
+  return {
+    id: String(it.id),
+    name: String(it.name || "").trim(),
+    category: String(it.category || "").trim() || "General",
+    unit: String(it.unit || "Pcs").trim(),
+    status: it.status || "pending",
+    mergedIntoItemName: it.mergedIntoItemName || "",
+    mergedIntoCategory: it.mergedIntoCategory || "",
+    createdById: it.createdById || "",
+    createdByName: it.createdByName || "",
+    createdAt: it.createdAt || "",
+    mergedById: it.mergedById || "",
+    mergedByName: it.mergedByName || "",
+    mergedAt: it.mergedAt || ""
+  };
+}
+
 function isFinishedGoodItem(it) {
   if (!it) return false;
   const t = String(it.itemType || it.type || "").trim().toUpperCase();
@@ -226,6 +259,28 @@ export function ensureLocalReturnData(data) {
     data.returnNotifications = [];
     changed = true;
   }
+  if (!Array.isArray(data.returnCustomParties)) {
+    data.returnCustomParties = [];
+    changed = true;
+  }
+  if (!Array.isArray(data.returnCustomItems)) {
+    data.returnCustomItems = [];
+    changed = true;
+  }
+  if (!Array.isArray(data.returnItemAliases)) {
+    data.returnItemAliases = [];
+    changed = true;
+  }
+  for (const it of data.returnBatchItems) {
+    if (it.aliasName === undefined) {
+      it.aliasName = "";
+      changed = true;
+    }
+    if (!it.displayItemName) {
+      it.displayItemName = it.aliasName ? formatAliasDisplayName(it.aliasName, it.itemName) : it.itemName;
+      changed = true;
+    }
+  }
   return changed;
 }
 
@@ -323,6 +378,8 @@ export async function setupReturnSystemPg(pool) {
         "id" TEXT PRIMARY KEY,
         "batchId" TEXT NOT NULL REFERENCES return_batches("id") ON DELETE CASCADE,
         "itemName" TEXT NOT NULL,
+        "aliasName" TEXT DEFAULT '',
+        "displayItemName" TEXT,
         "category" TEXT NOT NULL,
         "qty" NUMERIC NOT NULL,
         "condition" TEXT NOT NULL,
@@ -332,6 +389,69 @@ export async function setupReturnSystemPg(pool) {
         "addedAt" TEXT,
         "updatedAt" TEXT
       );
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "aliasName" TEXT DEFAULT '';
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "displayItemName" TEXT;
+    `);
+
+    await pool.query(`
+      UPDATE return_batch_items
+      SET "displayItemName" = CASE
+        WHEN COALESCE(TRIM("aliasName"), '') <> '' THEN TRIM("aliasName") || '/' || "itemName"
+        ELSE "itemName"
+      END
+      WHERE "displayItemName" IS NULL OR TRIM("displayItemName") = '';
+    `).catch(() => {});
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_custom_parties (
+        "id" TEXT PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "city" TEXT DEFAULT '',
+        "state" TEXT DEFAULT '',
+        "phone" TEXT DEFAULT '',
+        "status" TEXT NOT NULL DEFAULT 'pending',
+        "mergedIntoPartyName" TEXT DEFAULT '',
+        "createdById" TEXT,
+        "createdByName" TEXT,
+        "createdAt" TEXT,
+        "mergedById" TEXT,
+        "mergedByName" TEXT,
+        "mergedAt" TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_return_custom_parties_status ON return_custom_parties("status");
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_custom_items (
+        "id" TEXT PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "category" TEXT DEFAULT '',
+        "unit" TEXT DEFAULT 'Pcs',
+        "status" TEXT NOT NULL DEFAULT 'pending',
+        "mergedIntoItemName" TEXT DEFAULT '',
+        "mergedIntoCategory" TEXT DEFAULT '',
+        "createdById" TEXT,
+        "createdByName" TEXT,
+        "createdAt" TEXT,
+        "mergedById" TEXT,
+        "mergedByName" TEXT,
+        "mergedAt" TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_return_custom_items_status ON return_custom_items("status");
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS return_item_aliases (
+        "id" TEXT PRIMARY KEY,
+        "aliasName" TEXT NOT NULL,
+        "canonicalItemName" TEXT NOT NULL,
+        "displayName" TEXT NOT NULL,
+        "category" TEXT DEFAULT '',
+        "createdById" TEXT,
+        "createdByName" TEXT,
+        "createdAt" TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_return_item_aliases_canonical ON return_item_aliases("canonicalItemName");
     `);
 
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_return_batches_status ON return_batches("status");`);
@@ -536,10 +656,43 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
   async function fetchExistingDbMasters() {
     if (isPg()) {
       const pool = getPool();
-      const [partiesRes, itemsRes] = await Promise.all([
+      const [partiesRes, itemsRes, customPartiesRes, customItemsRes, aliasesRes, batchCountsRes, itemCountsRes] = await Promise.all([
         pool.query(`SELECT "name", "city", "state" FROM crm_parties WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`),
-        pool.query(`SELECT "id", "name", "category", "itemType", "unit" FROM items WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`)
+        pool.query(`SELECT "id", "name", "category", "itemType", "unit" FROM items WHERE "name" IS NOT NULL AND TRIM("name") <> '' ORDER BY "name" ASC`),
+        pool.query(`SELECT * FROM return_custom_parties ORDER BY "createdAt" DESC, "name" ASC`),
+        pool.query(`SELECT * FROM return_custom_items ORDER BY "createdAt" DESC, "name" ASC`),
+        pool.query(`SELECT * FROM return_item_aliases ORDER BY "createdAt" DESC, "displayName" ASC`),
+        pool.query(`SELECT LOWER(TRIM("partyName")) AS "k", COUNT(*)::int AS "cnt" FROM return_batches GROUP BY 1`),
+        pool.query(`SELECT LOWER(TRIM("itemName")) AS "k", COUNT(*)::int AS "cnt", COALESCE(SUM("qty"), 0)::numeric AS "totalQty" FROM return_batch_items GROUP BY 1`)
       ]);
+
+      const partyUsageMap = new Map(batchCountsRes.rows.map(r => [r.k, Number(r.cnt) || 0]));
+      const itemUsageMap = new Map(itemCountsRes.rows.map(r => [r.k, { count: Number(r.cnt) || 0, totalQty: Number(r.totalQty) || 0 }]));
+
+      const officialParties = partiesRes.rows.map(r => ({
+        name: String(r.name).trim(),
+        city: r.city || "",
+        state: r.state || "",
+        isCustomPending: false
+      }));
+      const officialPartyLower = new Set(officialParties.map(p => p.name.toLowerCase()));
+
+      const customParties = (customPartiesRes.rows || []).map(cp => ({
+        ...cp,
+        name: String(cp.name || "").trim(),
+        usageCount: partyUsageMap.get(String(cp.name || "").trim().toLowerCase()) || 0
+      }));
+
+      const pendingCustomParties = customParties
+        .filter(cp => cp.status === "pending" && cp.name && !officialPartyLower.has(cp.name.toLowerCase()))
+        .map(cp => ({
+          name: cp.name,
+          city: cp.city || "",
+          state: cp.state || "",
+          isCustomPending: true,
+          customPartyId: cp.id
+        }));
+
       const fgItems = (itemsRes.rows || [])
         .filter(isFinishedGoodItem)
         .map(r => {
@@ -550,26 +703,95 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             name,
             category,
             itemType: String(r.itemType || "FG").trim(),
-            unit: r.unit || "Pcs"
+            unit: r.unit || "Pcs",
+            isCustomPending: false
           };
         });
-      const categories = Array.from(new Set(fgItems.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+      const officialItemLower = new Set(fgItems.map(i => i.name.toLowerCase()));
+
+      const customItems = (customItemsRes.rows || []).map(ci => {
+        const norm = normalizeCustomItem(ci);
+        const usage = itemUsageMap.get(norm.name.toLowerCase()) || { count: 0, totalQty: 0 };
+        return {
+          ...norm,
+          usageCount: usage.count,
+          totalQty: usage.totalQty
+        };
+      });
+
+      const pendingCustomItems = customItems
+        .filter(ci => ci.status === "pending" && ci.name && !officialItemLower.has(ci.name.toLowerCase()))
+        .map(ci => ({
+          id: ci.id,
+          name: ci.name,
+          category: ci.category || "General",
+          itemType: "FG",
+          unit: ci.unit || "Pcs",
+          isCustomPending: true,
+          customItemId: ci.id
+        }));
+
+      const allParties = [...officialParties, ...pendingCustomParties].sort((a, b) => a.name.localeCompare(b.name));
+      const allItems = [...fgItems, ...pendingCustomItems].sort((a, b) => a.name.localeCompare(b.name));
+      const categories = Array.from(new Set(allItems.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+      const aliases = (aliasesRes.rows || []).map(a => ({
+        ...a,
+        displayName: formatAliasDisplayName(a.aliasName, a.canonicalItemName)
+      }));
+
       return {
-        parties: partiesRes.rows.map(r => ({
-          name: String(r.name).trim(),
-          city: r.city || "",
-          state: r.state || ""
-        })),
-        items: fgItems,
-        categories
+        parties: allParties,
+        officialParties,
+        items: allItems,
+        officialItems: fgItems,
+        categories,
+        aliases,
+        customParties,
+        customItems
       };
     }
+
     const data = readLocalJson();
-    const parties = (data.crmParties || [])
+    ensureLocalReturnData(data);
+
+    const partyUsageMap = new Map();
+    for (const b of data.returnBatches || []) {
+      const k = String(b.partyName || "").trim().toLowerCase();
+      if (k) partyUsageMap.set(k, (partyUsageMap.get(k) || 0) + 1);
+    }
+    const itemUsageMap = new Map();
+    for (const it of data.returnBatchItems || []) {
+      const k = String(it.itemName || "").trim().toLowerCase();
+      if (!k) continue;
+      const prev = itemUsageMap.get(k) || { count: 0, totalQty: 0 };
+      prev.count += 1;
+      prev.totalQty += Number(it.qty) || 0;
+      itemUsageMap.set(k, prev);
+    }
+
+    const officialParties = (data.crmParties || [])
       .filter(p => p && p.name && String(p.name).trim())
-      .map(p => ({ name: String(p.name).trim(), city: p.city || "", state: p.state || "" }))
+      .map(p => ({ name: String(p.name).trim(), city: p.city || "", state: p.state || "", isCustomPending: false }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    const items = (data.items || [])
+    const officialPartyLower = new Set(officialParties.map(p => p.name.toLowerCase()));
+
+    const customParties = (data.returnCustomParties || []).map(cp => ({
+      ...cp,
+      name: String(cp.name || "").trim(),
+      usageCount: partyUsageMap.get(String(cp.name || "").trim().toLowerCase()) || 0
+    }));
+
+    const pendingCustomParties = customParties
+      .filter(cp => cp.status === "pending" && cp.name && !officialPartyLower.has(cp.name.toLowerCase()))
+      .map(cp => ({
+        name: cp.name,
+        city: cp.city || "",
+        state: cp.state || "",
+        isCustomPending: true,
+        customPartyId: cp.id
+      }));
+
+    const fgItems = (data.items || [])
       .filter(i => i && i.name && String(i.name).trim() && isFinishedGoodItem(i))
       .map(i => {
         const name = String(i.name).trim();
@@ -578,34 +800,220 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           name,
           category: normalizeFgCategoryValue(i.category, name),
           itemType: String(i.itemType || i.type || "FG").trim(),
-          unit: i.unit || "Pcs"
+          unit: i.unit || "Pcs",
+          isCustomPending: false
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-    const categories = Array.from(new Set(items.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
-    return { parties, items, categories };
+    const officialItemLower = new Set(fgItems.map(i => i.name.toLowerCase()));
+
+    const customItems = (data.returnCustomItems || []).map(ci => {
+      const norm = normalizeCustomItem(ci);
+      const usage = itemUsageMap.get(norm.name.toLowerCase()) || { count: 0, totalQty: 0 };
+      return {
+        ...norm,
+        usageCount: usage.count,
+        totalQty: usage.totalQty
+      };
+    });
+
+    const pendingCustomItems = customItems
+      .filter(ci => ci.status === "pending" && ci.name && !officialItemLower.has(ci.name.toLowerCase()))
+      .map(ci => ({
+        id: ci.id,
+        name: ci.name,
+        category: ci.category || "General",
+        itemType: "FG",
+        unit: ci.unit || "Pcs",
+        isCustomPending: true,
+        customItemId: ci.id
+      }));
+
+    const allParties = [...officialParties, ...pendingCustomParties].sort((a, b) => a.name.localeCompare(b.name));
+    const allItems = [...fgItems, ...pendingCustomItems].sort((a, b) => a.name.localeCompare(b.name));
+    const categories = Array.from(new Set(allItems.map(i => i.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    const aliases = (data.returnItemAliases || []).map(a => ({
+      ...a,
+      displayName: formatAliasDisplayName(a.aliasName, a.canonicalItemName)
+    }));
+
+    return {
+      parties: allParties,
+      officialParties,
+      items: allItems,
+      officialItems: fgItems,
+      categories,
+      aliases,
+      customParties,
+      customItems
+    };
+  }
+
+  function buildItemResolverMaps(masters) {
+    const itemMap = new Map();
+    for (const it of masters.items || []) {
+      itemMap.set(it.name.toLowerCase(), it);
+    }
+    for (const ci of masters.customItems || []) {
+      if (ci.status === "merged" && ci.mergedIntoItemName) {
+        const target = itemMap.get(ci.mergedIntoItemName.toLowerCase());
+        if (target) {
+          itemMap.set(ci.name.toLowerCase(), target);
+        }
+      }
+    }
+    const aliasByDisplayMap = new Map();
+    for (const al of masters.aliases || []) {
+      const disp = formatAliasDisplayName(al.aliasName, al.canonicalItemName);
+      aliasByDisplayMap.set(disp.toLowerCase(), {
+        ...al,
+        displayName: disp
+      });
+    }
+    return { itemMap, aliasByDisplayMap };
+  }
+
+  function resolveBatchItemInput(row, { itemMap, aliasByDisplayMap }) {
+    const rawItemName = String(row.itemName || "").trim();
+    const rawAlias = String(row.aliasName || "").trim();
+    const rawDisplay = String(row.displayItemName || "").trim();
+
+    // 1. Check direct item match (canonical or pending custom item)
+    let matchedItem = itemMap.get(rawItemName.toLowerCase());
+    if (matchedItem) {
+      if (rawAlias) {
+        const disp = formatAliasDisplayName(rawAlias, matchedItem.name);
+        const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : rawAlias;
+        return { matchedItem, aliasName: cleanAlias, displayItemName: disp };
+      }
+      if (rawDisplay && rawDisplay.toLowerCase() !== matchedItem.name.toLowerCase()) {
+        const disp = formatAliasDisplayName(rawDisplay, matchedItem.name);
+        const cleanAlias = disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+        return { matchedItem, aliasName: cleanAlias, displayItemName: disp };
+      }
+      return { matchedItem, aliasName: "", displayItemName: matchedItem.name };
+    }
+
+    // 2. Check saved alias displayName match (e.g. "Tarzan/Dc104")
+    const aliasMatch = aliasByDisplayMap.get(rawItemName.toLowerCase()) || (rawDisplay ? aliasByDisplayMap.get(rawDisplay.toLowerCase()) : null);
+    if (aliasMatch) {
+      matchedItem = itemMap.get(String(aliasMatch.canonicalItemName || "").toLowerCase());
+      if (matchedItem) {
+        const disp = formatAliasDisplayName(aliasMatch.aliasName, matchedItem.name);
+        return { matchedItem, aliasName: aliasMatch.aliasName, displayItemName: disp };
+      }
+    }
+
+    // 3. Check inline "Alias/Canonical" string (e.g. "Tarzan/Dc104")
+    if (rawItemName.includes("/")) {
+      const slashIdx = rawItemName.lastIndexOf("/");
+      const aliasPart = rawItemName.slice(0, slashIdx).trim();
+      const canonicalPart = rawItemName.slice(slashIdx + 1).trim();
+      const canonicalMatch = itemMap.get(canonicalPart.toLowerCase());
+      if (canonicalMatch && aliasPart) {
+        return {
+          matchedItem: canonicalMatch,
+          aliasName: aliasPart,
+          displayItemName: formatAliasDisplayName(aliasPart, canonicalMatch.name)
+        };
+      }
+    }
+
+    return null;
+  }
+
+  async function ensureAliasesSaved(normalizedItems, actor) {
+    const toSave = [];
+    const seen = new Set();
+    for (const it of normalizedItems || []) {
+      if (!it.aliasName || !it.itemName) continue;
+      const key = `${it.aliasName.toLowerCase()}::${it.itemName.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      toSave.push({
+        aliasName: it.aliasName,
+        canonicalItemName: it.itemName,
+        displayName: it.displayItemName || formatAliasDisplayName(it.aliasName, it.itemName),
+        category: it.category || ""
+      });
+    }
+    if (toSave.length === 0) return;
+
+    const now = new Date().toISOString();
+    if (isPg()) {
+      const existingRes = await getPool().query(`SELECT "aliasName", "canonicalItemName" FROM return_item_aliases`);
+      const existingSet = new Set(
+        existingRes.rows.map(r => `${String(r.aliasName || "").trim().toLowerCase()}::${String(r.canonicalItemName || "").trim().toLowerCase()}`)
+      );
+      for (const al of toSave) {
+        const k = `${al.aliasName.toLowerCase()}::${al.canonicalItemName.toLowerCase()}`;
+        if (existingSet.has(k)) continue;
+        existingSet.add(k);
+        await getPool().query(
+          `INSERT INTO return_item_aliases ("id", "aliasName", "canonicalItemName", "displayName", "category", "createdById", "createdByName", "createdAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+            al.aliasName,
+            al.canonicalItemName,
+            al.displayName,
+            al.category,
+            actor?.id || "",
+            actor?.name || "",
+            now
+          ]
+        );
+      }
+    } else {
+      const data = readLocalJson();
+      ensureLocalReturnData(data);
+      const existingSet = new Set(
+        (data.returnItemAliases || []).map(r => `${String(r.aliasName || "").trim().toLowerCase()}::${String(r.canonicalItemName || "").trim().toLowerCase()}`)
+      );
+      let changed = false;
+      for (const al of toSave) {
+        const k = `${al.aliasName.toLowerCase()}::${al.canonicalItemName.toLowerCase()}`;
+        if (existingSet.has(k)) continue;
+        existingSet.add(k);
+        data.returnItemAliases.push({
+          id: `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+          aliasName: al.aliasName,
+          canonicalItemName: al.canonicalItemName,
+          displayName: al.displayName,
+          category: al.category,
+          createdById: actor?.id || "",
+          createdByName: actor?.name || "",
+          createdAt: now
+        });
+        changed = true;
+      }
+      if (changed) writeLocalJson(data);
+    }
   }
 
   async function validateAndNormalizeBatchPayload(body, requireAtLeastOneItem = false) {
-    const { parties, items: dbItems } = await fetchExistingDbMasters();
+    const masters = await fetchExistingDbMasters();
 
     const partyMap = new Map();
-    for (const p of parties) {
+    for (const p of masters.parties) {
       partyMap.set(p.name.toLowerCase(), p.name);
     }
-
-    const itemMap = new Map();
-    for (const it of dbItems) {
-      itemMap.set(it.name.toLowerCase(), it);
+    for (const cp of masters.customParties || []) {
+      if (cp.status === "merged" && cp.mergedIntoPartyName) {
+        const target = partyMap.get(cp.mergedIntoPartyName.toLowerCase()) || cp.mergedIntoPartyName;
+        partyMap.set(cp.name.toLowerCase(), target);
+      }
     }
+
+    const resolverMaps = buildItemResolverMaps(masters);
 
     const rawParty = String(body.partyName || "").trim();
     const canonicalParty = partyMap.get(rawParty.toLowerCase());
     if (!canonicalParty) {
       return {
         error: rawParty
-          ? `Party "${rawParty}" was not found in the existing database. Select a Party Name from the database list only.`
-          : "Party Name is required and must be selected from the existing database."
+          ? `Party "${rawParty}" was not found. Select a Party Name from the list or add it via "+ New Party".`
+          : "Party Name is required."
       };
     }
 
@@ -635,24 +1043,25 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const normalizedItems = [];
     for (let idx = 0; idx < rawItems.length; idx++) {
       const row = rawItems[idx] || {};
-      const rawItemName = String(row.itemName || "").trim();
-      const matchedItem = itemMap.get(rawItemName.toLowerCase());
-      if (!matchedItem) {
+      const resolved = resolveBatchItemInput(row, resolverMaps);
+      if (!resolved) {
+        const rawItemName = String(row.itemName || "").trim();
         return {
           error: rawItemName
-            ? `Row ${idx + 1}: FG Item "${rawItemName}" was not found in the existing database. Select an FG Item Name from the database list only.`
-            : `Row ${idx + 1}: FG Item Name is required and must be selected from the existing database.`
+            ? `Row ${idx + 1}: FG Item "${rawItemName}" was not found. Select an FG Item from the list or add it via "+ New Item".`
+            : `Row ${idx + 1}: FG Item Name is required.`
         };
       }
 
+      const { matchedItem, aliasName, displayItemName } = resolved;
       const qty = Number(row.qty);
       if (!Number.isFinite(qty) || qty <= 0) {
-        return { error: `Row ${idx + 1} (${matchedItem.name}): Qty must be greater than 0.` };
+        return { error: `Row ${idx + 1} (${displayItemName}): Qty must be greater than 0.` };
       }
 
       const rawCond = String(row.condition || "").trim().toLowerCase();
       if (rawCond !== "fresh" && rawCond !== "damage") {
-        return { error: `Row ${idx + 1} (${matchedItem.name}): Item Condition must be Fresh or Damage.` };
+        return { error: `Row ${idx + 1} (${displayItemName}): Item Condition must be Fresh or Damage.` };
       }
 
       const category = String(row.category || matchedItem.category || "").trim() || matchedItem.category || "General";
@@ -660,6 +1069,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       normalizedItems.push({
         id: row.id && String(row.id).trim() ? String(row.id).trim() : `ret-item-${Date.now()}-${idx}-${crypto.randomBytes(3).toString("hex")}`,
         itemName: matchedItem.name,
+        aliasName: aliasName || "",
+        displayItemName: displayItemName || matchedItem.name,
         category,
         qty,
         condition: rawCond === "fresh" ? "Fresh" : "Damage",
@@ -684,10 +1095,18 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const safeBatch = { ...(batch || {}) };
     delete safeBatch.serialNo;
     delete safeBatch.backendRefNo;
-    const items = (itemsList || []).map(it => ({
-      ...it,
-      qty: Number(it.qty) || 0
-    }));
+    const items = (itemsList || []).map(it => {
+      const aliasName = String(it.aliasName || "").trim();
+      const canonicalName = String(it.itemName || "").trim();
+      const displayItemName = String(it.displayItemName || "").trim() || (aliasName ? formatAliasDisplayName(aliasName, canonicalName) : canonicalName);
+      return {
+        ...it,
+        itemName: canonicalName,
+        aliasName,
+        displayItemName,
+        qty: Number(it.qty) || 0
+      };
+    });
     const freshQty = items.filter(i => i.condition === "Fresh").reduce((acc, i) => acc + i.qty, 0);
     const damageQty = items.filter(i => i.condition === "Damage").reduce((acc, i) => acc + i.qty, 0);
     return {
@@ -1055,12 +1474,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const row of itemRows) {
             await client.query(
               `INSERT INTO return_batch_items (
-                "id", "batchId", "itemName", "category", "qty", "condition", "remarks",
+                "id", "batchId", "itemName", "aliasName", "displayItemName", "category", "qty", "condition", "remarks",
                 "addedById", "addedByName", "addedAt", "updatedAt"
-              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
               [
-                row.id, row.batchId, row.itemName, row.category, row.qty,
-                row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+                row.id, row.batchId, row.itemName, row.aliasName || "", row.displayItemName || row.itemName,
+                row.category, row.qty, row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
               ]
             );
           }
@@ -1100,6 +1519,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         writeLocalJson(data);
       }
 
+      await ensureAliasesSaved(itemRows, req.returnUser).catch(() => {});
       broadcastReturnEvent({ action: isFinalSubmit ? "FINAL_SUBMIT" : "DRAFT_CREATED", batchId });
       res.json({ success: true, batch: formatBatchWithItems(newBatch, itemRows) });
     } catch (err) {
@@ -1146,6 +1566,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         }
         const sameItem =
           String(match.itemName || "").trim() === String(oldIt.itemName || "").trim() &&
+          String(match.aliasName || "").trim() === String(oldIt.aliasName || "").trim() &&
           String(match.category || "").trim() === String(oldIt.category || "").trim() &&
           Number(match.qty) === Number(oldIt.qty) &&
           String(match.condition || "").trim() === String(oldIt.condition || "").trim() &&
@@ -1222,6 +1643,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             const isUnchangedOld =
               prev &&
               String(prev.itemName || "").trim() === it.itemName &&
+              String(prev.aliasName || "").trim() === (it.aliasName || "") &&
               String(prev.category || "").trim() === it.category &&
               Number(prev.qty) === Number(it.qty) &&
               String(prev.condition || "").trim() === it.condition &&
@@ -1264,12 +1686,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const row of itemRows) {
             await client.query(
               `INSERT INTO return_batch_items (
-                "id", "batchId", "itemName", "category", "qty", "condition", "remarks",
+                "id", "batchId", "itemName", "aliasName", "displayItemName", "category", "qty", "condition", "remarks",
                 "addedById", "addedByName", "addedAt", "updatedAt"
-              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
               [
-                row.id, row.batchId, row.itemName, row.category, row.qty,
-                row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+                row.id, row.batchId, row.itemName, row.aliasName || "", row.displayItemName || row.itemName,
+                row.category, row.qty, row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
               ]
             );
           }
@@ -1320,6 +1742,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           const isUnchangedOld =
             prev &&
             String(prev.itemName || "").trim() === it.itemName &&
+            String(prev.aliasName || "").trim() === (it.aliasName || "") &&
             String(prev.category || "").trim() === it.category &&
             Number(prev.qty) === Number(it.qty) &&
             String(prev.condition || "").trim() === it.condition &&
@@ -1361,6 +1784,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         writeLocalJson(data);
       }
 
+      await ensureAliasesSaved(itemRows, req.returnUser).catch(() => {});
       broadcastReturnEvent({ action: broadcastAction, batchId: id });
       res.json({ success: true, batch: formatBatchWithItems(updatedBatch, itemRows) });
     } catch (err) {
@@ -1490,8 +1914,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     if (!Array.isArray(incomingItems) || incomingItems.length === 0) {
       return { updatedItems: existingItems, diffs: [] };
     }
-    const { items: dbItems } = await fetchExistingDbMasters();
-    const dbItemMap = new Map(dbItems.map(it => [it.name.toLowerCase(), it]));
+    const masters = await fetchExistingDbMasters();
+    const resolverMaps = buildItemResolverMaps(masters);
     const incomingMap = new Map(incomingItems.map(it => [String(it.id || ""), it]));
     const diffs = [];
     const updatedItems = [];
@@ -1502,46 +1926,61 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         updatedItems.push(oldIt);
         continue;
       }
-      const rawName = String(patch.itemName !== undefined ? patch.itemName : oldIt.itemName).trim();
+      const oldDisplay = String(oldIt.displayItemName || "").trim() || (oldIt.aliasName ? formatAliasDisplayName(oldIt.aliasName, oldIt.itemName) : String(oldIt.itemName || "").trim());
+      const rawName = String(patch.itemName !== undefined ? patch.itemName : oldDisplay).trim();
       if (!rawName) {
         return { error: "Item Name cannot be empty." };
       }
-      const dbMatch = dbItemMap.get(rawName.toLowerCase());
-      const nextName = dbMatch ? dbMatch.name : rawName;
-      const nextCategory = dbMatch
-        ? (dbMatch.category || oldIt.category || "General")
-        : String(patch.category || oldIt.category || "General").trim();
+
+      let nextName = rawName;
+      let nextAlias = "";
+      let nextDisplay = rawName;
+      let nextCategory = String(patch.category || oldIt.category || "General").trim();
+
+      const resolved = resolveBatchItemInput({ itemName: rawName, aliasName: patch.aliasName, displayItemName: patch.displayItemName }, resolverMaps);
+      if (resolved) {
+        nextName = resolved.matchedItem.name;
+        nextAlias = resolved.aliasName || "";
+        nextDisplay = resolved.displayItemName || resolved.matchedItem.name;
+        nextCategory = resolved.matchedItem.category || nextCategory;
+      } else if (rawName.toLowerCase() === oldDisplay.toLowerCase()) {
+        nextName = oldIt.itemName;
+        nextAlias = oldIt.aliasName || "";
+        nextDisplay = oldDisplay;
+      }
 
       const nextQty = Number(patch.qty !== undefined ? patch.qty : oldIt.qty);
       if (!Number.isFinite(nextQty) || nextQty <= 0) {
-        return { error: `Item "${nextName}": Qty must be greater than 0.` };
+        return { error: `Item "${nextDisplay}": Qty must be greater than 0.` };
       }
 
-      const nameChanged = String(oldIt.itemName || "").trim() !== nextName;
+      const nameChanged = oldDisplay !== nextDisplay || String(oldIt.itemName || "").trim() !== nextName;
       const qtyChanged = Number(oldIt.qty) !== nextQty;
       if (nameChanged) {
         diffs.push({
           kind: "name",
           itemId: oldIt.id,
-          oldName: oldIt.itemName,
-          newName: nextName,
-          text: `Item renamed: "${oldIt.itemName}" → "${nextName}"`
+          oldName: oldDisplay,
+          newName: nextDisplay,
+          text: `Item renamed: "${oldDisplay}" → "${nextDisplay}"`
         });
       }
       if (qtyChanged) {
         diffs.push({
           kind: "qty",
           itemId: oldIt.id,
-          itemName: nextName,
+          itemName: nextDisplay,
           oldQty: Number(oldIt.qty),
           newQty: nextQty,
-          text: `Qty changed (${nextName}): ${Number(oldIt.qty)} → ${nextQty}`
+          text: `Qty changed (${nextDisplay}): ${Number(oldIt.qty)} → ${nextQty}`
         });
       }
 
       updatedItems.push({
         ...oldIt,
         itemName: nextName,
+        aliasName: nextAlias,
+        displayItemName: nextDisplay,
         category: nextCategory,
         qty: nextQty,
         changed: nameChanged || qtyChanged
@@ -1700,8 +2139,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const it of normResult.updatedItems) {
             if (it.changed) {
               await client.query(
-                `UPDATE return_batch_items SET "itemName" = $1, "category" = $2, "qty" = $3, "updatedAt" = $4 WHERE "id" = $5`,
-                [it.itemName, it.category, it.qty, now, it.id]
+                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "qty" = $5, "updatedAt" = $6 WHERE "id" = $7`,
+                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.qty, now, it.id]
               );
             }
           }
@@ -1759,7 +2198,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         data.returnBatchItems = data.returnBatchItems.map(it => {
           const u = updatedMap.get(it.id);
           if (!u || !u.changed) return it;
-          return { ...it, itemName: u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, qty: u.qty, updatedAt: now };
         });
 
         const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
@@ -1838,8 +2277,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const it of normResult.updatedItems) {
             if (it.changed) {
               await client.query(
-                `UPDATE return_batch_items SET "itemName" = $1, "category" = $2, "qty" = $3, "updatedAt" = $4 WHERE "id" = $5`,
-                [it.itemName, it.category, it.qty, now, it.id]
+                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "qty" = $5, "updatedAt" = $6 WHERE "id" = $7`,
+                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.qty, now, it.id]
               );
             }
           }
@@ -1894,7 +2333,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         data.returnBatchItems = data.returnBatchItems.map(it => {
           const u = updatedMap.get(it.id);
           if (!u || !u.changed) return it;
-          return { ...it, itemName: u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, qty: u.qty, updatedAt: now };
         });
 
         const nextRemarks = hasStoreRemarks ? incomingRemarks : (existing.storeRemarks || "");
@@ -2131,6 +2570,763 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     } catch (err) {
       console.error("DELETE /api/returns/admin/users/:id error:", err.message);
       res.status(500).json({ success: false, error: "Failed to remove Return & Rejection account." });
+    }
+  });
+
+  // 12. Custom Parties, Custom Items, Return-Only Aliases & Admin Merge / Compare Tools
+  router.post("/custom-parties", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const cleanName = String(req.body?.name || "").trim();
+      const city = String(req.body?.city || "").trim();
+      const state = String(req.body?.state || "").trim();
+      const phone = String(req.body?.phone || "").trim();
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Party Name is required." });
+      }
+
+      const masters = await fetchExistingDbMasters();
+      const existingOfficial = (masters.officialParties || []).find(p => p.name.toLowerCase() === cleanName.toLowerCase());
+      if (existingOfficial) {
+        return res.json({
+          success: true,
+          alreadyExists: true,
+          resolvedName: existingOfficial.name,
+          message: `Party "${existingOfficial.name}" already exists in main database and has been selected.`
+        });
+      }
+
+      const existingCustom = (masters.customParties || []).find(cp => cp.name.toLowerCase() === cleanName.toLowerCase());
+      if (existingCustom) {
+        const resolvedName = existingCustom.status === "merged" && existingCustom.mergedIntoPartyName
+          ? existingCustom.mergedIntoPartyName
+          : existingCustom.name;
+        return res.json({
+          success: true,
+          alreadyExists: true,
+          resolvedName,
+          party: existingCustom,
+          message: existingCustom.status === "merged"
+            ? `Party "${existingCustom.name}" was already merged into "${resolvedName}". Selected "${resolvedName}".`
+            : `Party "${existingCustom.name}" is already in pending custom list and has been selected.`
+        });
+      }
+
+      const now = new Date().toISOString();
+      const newParty = {
+        id: `ret-cp-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        name: cleanName,
+        city,
+        state,
+        phone,
+        status: "pending",
+        mergedIntoPartyName: "",
+        createdById: req.returnUser.id,
+        createdByName: req.returnUser.name,
+        createdAt: now,
+        mergedById: "",
+        mergedByName: "",
+        mergedAt: ""
+      };
+
+      if (isPg()) {
+        await getPool().query(
+          `INSERT INTO return_custom_parties (
+            "id", "name", "city", "state", "phone", "status", "mergedIntoPartyName",
+            "createdById", "createdByName", "createdAt", "mergedById", "mergedByName", "mergedAt"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [
+            newParty.id, newParty.name, newParty.city, newParty.state, newParty.phone,
+            newParty.status, newParty.mergedIntoPartyName,
+            newParty.createdById, newParty.createdByName, newParty.createdAt,
+            newParty.mergedById, newParty.mergedByName, newParty.mergedAt
+          ]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnCustomParties.push(newParty);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_PARTY_ADDED", partyName: newParty.name });
+      res.json({ success: true, resolvedName: newParty.name, party: newParty });
+    } catch (err) {
+      console.error("POST /api/returns/custom-parties error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to save new party." });
+    }
+  });
+
+  router.post("/custom-items", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const cleanName = String(req.body?.name || "").trim();
+      const rawCat = String(req.body?.category || "").trim();
+      const category = normalizeFgCategoryValue(rawCat, cleanName) || rawCat || "General";
+      const unit = String(req.body?.unit || "Pcs").trim() || "Pcs";
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Item Name is required." });
+      }
+
+      const masters = await fetchExistingDbMasters();
+      const existingOfficial = (masters.officialItems || []).find(i => i.name.toLowerCase() === cleanName.toLowerCase());
+      if (existingOfficial) {
+        return res.json({
+          success: true,
+          alreadyExists: true,
+          resolvedName: existingOfficial.name,
+          resolvedCategory: existingOfficial.category || category,
+          message: `Item "${existingOfficial.name}" already exists in main FG catalog and has been selected.`
+        });
+      }
+
+      const existingCustom = (masters.customItems || []).find(ci => ci.name.toLowerCase() === cleanName.toLowerCase());
+      if (existingCustom) {
+        const resolvedName = existingCustom.status === "merged" && existingCustom.mergedIntoItemName
+          ? existingCustom.mergedIntoItemName
+          : existingCustom.name;
+        const resolvedCategory = existingCustom.status === "merged" && existingCustom.mergedIntoCategory
+          ? existingCustom.mergedIntoCategory
+          : existingCustom.category;
+        return res.json({
+          success: true,
+          alreadyExists: true,
+          resolvedName,
+          resolvedCategory: resolvedCategory || category,
+          item: existingCustom,
+          message: existingCustom.status === "merged"
+            ? `Item "${existingCustom.name}" was already merged into "${resolvedName}".`
+            : `Item "${existingCustom.name}" is already in pending custom list and has been selected.`
+        });
+      }
+
+      const now = new Date().toISOString();
+      const newItem = {
+        id: `ret-ci-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        name: cleanName,
+        category,
+        unit,
+        status: "pending",
+        mergedIntoItemName: "",
+        mergedIntoCategory: "",
+        createdById: req.returnUser.id,
+        createdByName: req.returnUser.name,
+        createdAt: now,
+        mergedById: "",
+        mergedByName: "",
+        mergedAt: ""
+      };
+
+      if (isPg()) {
+        await getPool().query(
+          `INSERT INTO return_custom_items (
+            "id", "name", "category", "unit", "status", "mergedIntoItemName", "mergedIntoCategory",
+            "createdById", "createdByName", "createdAt", "mergedById", "mergedByName", "mergedAt"
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [
+            newItem.id, newItem.name, newItem.category, newItem.unit, newItem.status,
+            newItem.mergedIntoItemName, newItem.mergedIntoCategory,
+            newItem.createdById, newItem.createdByName, newItem.createdAt,
+            newItem.mergedById, newItem.mergedByName, newItem.mergedAt
+          ]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnCustomItems.push(newItem);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_ITEM_ADDED", itemName: newItem.name });
+      res.json({ success: true, resolvedName: newItem.name, resolvedCategory: newItem.category, item: newItem });
+    } catch (err) {
+      console.error("POST /api/returns/custom-items error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to save new item." });
+    }
+  });
+
+  router.post("/item-aliases", requireReturnAuth, requireDepartment("return_dept"), async (req, res) => {
+    try {
+      const rawCanonical = String(req.body?.canonicalItemName || "").trim();
+      const rawAlias = String(req.body?.aliasName || "").trim();
+      if (!rawCanonical || !rawAlias) {
+        return res.status(400).json({ success: false, error: "Existing Item Name and Different/Alias Name are required." });
+      }
+      const masters = await fetchExistingDbMasters();
+      const matched = (masters.items || []).find(i => i.name.toLowerCase() === rawCanonical.toLowerCase());
+      if (!matched) {
+        return res.status(400).json({ success: false, error: `Item "${rawCanonical}" was not found.` });
+      }
+
+      const displayName = formatAliasDisplayName(rawAlias, matched.name);
+      const cleanAlias = displayName.includes("/") ? displayName.slice(0, displayName.lastIndexOf("/")).trim() : rawAlias;
+      if (!cleanAlias) {
+        return res.status(400).json({ success: false, error: "Different/Alias Name cannot be empty." });
+      }
+
+      const existing = (masters.aliases || []).find(
+        a => a.canonicalItemName.toLowerCase() === matched.name.toLowerCase() &&
+          a.aliasName.toLowerCase() === cleanAlias.toLowerCase()
+      );
+      if (existing) {
+        return res.json({ success: true, alreadyExists: true, alias: existing });
+      }
+
+      const aliasRow = {
+        id: `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+        aliasName: cleanAlias,
+        canonicalItemName: matched.name,
+        displayName,
+        category: matched.category || "",
+        createdById: req.returnUser.id,
+        createdByName: req.returnUser.name,
+        createdAt: new Date().toISOString()
+      };
+
+      if (isPg()) {
+        await getPool().query(
+          `INSERT INTO return_item_aliases ("id", "aliasName", "canonicalItemName", "displayName", "category", "createdById", "createdByName", "createdAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            aliasRow.id, aliasRow.aliasName, aliasRow.canonicalItemName, aliasRow.displayName,
+            aliasRow.category, aliasRow.createdById, aliasRow.createdByName, aliasRow.createdAt
+          ]
+        );
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnItemAliases.push(aliasRow);
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "ITEM_ALIAS_ADDED", displayName: aliasRow.displayName });
+      res.json({ success: true, alias: aliasRow });
+    } catch (err) {
+      console.error("POST /api/returns/item-aliases error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to save item alias." });
+    }
+  });
+
+  router.delete("/item-aliases/:id", requireSuperAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (isPg()) {
+        await getPool().query(`DELETE FROM return_item_aliases WHERE "id" = $1`, [id]);
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        data.returnItemAliases = (data.returnItemAliases || []).filter(a => a.id !== id);
+        writeLocalJson(data);
+      }
+      broadcastReturnEvent({ action: "ITEM_ALIAS_DELETED", aliasId: id });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("DELETE /api/returns/item-aliases/:id error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to delete item alias." });
+    }
+  });
+
+  router.post("/admin/merge-party", requireSuperAdmin, async (req, res) => {
+    try {
+      const customPartyId = String(req.body?.customPartyId || "").trim();
+      const rawTargetName = String(req.body?.targetPartyName || "").trim();
+      if (!customPartyId || !rawTargetName) {
+        return res.status(400).json({ success: false, error: "Custom Party and Existing Target Party are required." });
+      }
+      const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+      const adminUser = await resolveSuperAdminUser(adminIdentifier);
+      const masters = await fetchExistingDbMasters();
+      const targetParty = (masters.officialParties || []).find(p => p.name.toLowerCase() === rawTargetName.toLowerCase());
+      if (!targetParty) {
+        return res.status(400).json({ success: false, error: `Existing Party "${rawTargetName}" was not found in CRM database.` });
+      }
+
+      const now = new Date().toISOString();
+      let mergedCount = 0;
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const cpRes = await client.query(`SELECT * FROM return_custom_parties WHERE "id" = $1 FOR UPDATE`, [customPartyId]);
+          const customParty = cpRes.rows[0];
+          if (!customParty) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom party entry not found." });
+          }
+
+          const updBatches = await client.query(
+            `UPDATE return_batches SET "partyName" = $1 WHERE LOWER(TRIM("partyName")) = LOWER(TRIM($2))`,
+            [targetParty.name, customParty.name]
+          );
+          mergedCount = updBatches.rowCount || 0;
+
+          await client.query(
+            `UPDATE return_notifications SET "partyName" = $1 WHERE LOWER(TRIM("partyName")) = LOWER(TRIM($2))`,
+            [targetParty.name, customParty.name]
+          );
+
+          await client.query(
+            `UPDATE return_custom_parties SET
+              "status" = 'merged', "mergedIntoPartyName" = $1,
+              "mergedById" = $2, "mergedByName" = $3, "mergedAt" = $4
+             WHERE "id" = $5`,
+            [targetParty.name, adminUser?.id || "u-admin", adminUser?.name || "Super Admin", now, customPartyId]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const cp = (data.returnCustomParties || []).find(c => c.id === customPartyId);
+        if (!cp) return res.status(404).json({ success: false, error: "Custom party entry not found." });
+
+        const oldLower = String(cp.name || "").trim().toLowerCase();
+        data.returnBatches = (data.returnBatches || []).map(b => {
+          if (String(b.partyName || "").trim().toLowerCase() === oldLower) {
+            mergedCount += 1;
+            return { ...b, partyName: targetParty.name };
+          }
+          return b;
+        });
+        data.returnNotifications = (data.returnNotifications || []).map(n =>
+          String(n.partyName || "").trim().toLowerCase() === oldLower ? { ...n, partyName: targetParty.name } : n
+        );
+        cp.status = "merged";
+        cp.mergedIntoPartyName = targetParty.name;
+        cp.mergedById = adminUser?.id || "u-admin";
+        cp.mergedByName = adminUser?.name || "Super Admin";
+        cp.mergedAt = now;
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_PARTY_MERGED", targetPartyName: targetParty.name });
+      res.json({ success: true, targetPartyName: targetParty.name, updatedBatches: mergedCount });
+    } catch (err) {
+      console.error("POST /api/returns/admin/merge-party error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to merge custom party." });
+    }
+  });
+
+  router.post("/admin/promote-party", requireSuperAdmin, async (req, res) => {
+    try {
+      const customPartyId = String(req.body?.customPartyId || "").trim();
+      if (!customPartyId) {
+        return res.status(400).json({ success: false, error: "customPartyId is required." });
+      }
+      const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+      const adminUser = await resolveSuperAdminUser(adminIdentifier);
+      const now = new Date().toISOString();
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const cpRes = await client.query(`SELECT * FROM return_custom_parties WHERE "id" = $1 FOR UPDATE`, [customPartyId]);
+          const cp = cpRes.rows[0];
+          if (!cp) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom party entry not found." });
+          }
+          await client.query(
+            `INSERT INTO crm_parties ("name", "id", "phone", "city", "state", "status", "createdAt")
+             VALUES ($1, $1, $2, $3, $4, 'active', $5)
+             ON CONFLICT ("name") DO NOTHING`,
+            [cp.name.trim(), cp.phone || "", cp.city || "", cp.state || "", now]
+          );
+          await client.query(
+            `UPDATE return_custom_parties SET
+              "status" = 'promoted', "mergedIntoPartyName" = $1,
+              "mergedById" = $2, "mergedByName" = $3, "mergedAt" = $4
+             WHERE "id" = $5`,
+            [cp.name.trim(), adminUser?.id || "u-admin", adminUser?.name || "Super Admin", now, customPartyId]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const cp = (data.returnCustomParties || []).find(c => c.id === customPartyId);
+        if (!cp) return res.status(404).json({ success: false, error: "Custom party entry not found." });
+        data.crmParties = data.crmParties || [];
+        if (!data.crmParties.some(p => String(p.name || "").trim().toLowerCase() === cp.name.trim().toLowerCase())) {
+          data.crmParties.push({
+            id: cp.name.trim(),
+            name: cp.name.trim(),
+            phone: cp.phone || "",
+            city: cp.city || "",
+            state: cp.state || "",
+            status: "active",
+            createdAt: now
+          });
+        }
+        cp.status = "promoted";
+        cp.mergedIntoPartyName = cp.name.trim();
+        cp.mergedById = adminUser?.id || "u-admin";
+        cp.mergedByName = adminUser?.name || "Super Admin";
+        cp.mergedAt = now;
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_PARTY_PROMOTED" });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("POST /api/returns/admin/promote-party error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to add custom party to CRM database." });
+    }
+  });
+
+  router.post("/admin/merge-item", requireSuperAdmin, async (req, res) => {
+    try {
+      const customItemId = String(req.body?.customItemId || "").trim();
+      const rawTargetName = String(req.body?.targetItemName || "").trim();
+      const keepAsAlias = Boolean(req.body?.keepAsAlias);
+      if (!customItemId || !rawTargetName) {
+        return res.status(400).json({ success: false, error: "Custom Item and Existing Target Item are required." });
+      }
+
+      const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+      const adminUser = await resolveSuperAdminUser(adminIdentifier);
+      const masters = await fetchExistingDbMasters();
+      const targetItem = (masters.officialItems || []).find(i => i.name.toLowerCase() === rawTargetName.toLowerCase());
+      if (!targetItem) {
+        return res.status(400).json({ success: false, error: `Existing FG Item "${rawTargetName}" was not found in Item Catalog.` });
+      }
+
+      const now = new Date().toISOString();
+      let updatedRows = 0;
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const ciRes = await client.query(`SELECT * FROM return_custom_items WHERE "id" = $1 FOR UPDATE`, [customItemId]);
+          const customItem = ciRes.rows[0];
+          if (!customItem) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom item entry not found." });
+          }
+
+          const nextAlias = keepAsAlias ? customItem.name.trim() : "";
+          const nextDisplay = keepAsAlias
+            ? formatAliasDisplayName(customItem.name, targetItem.name)
+            : targetItem.name;
+
+          const updItems = await client.query(
+            `UPDATE return_batch_items SET
+              "itemName" = $1,
+              "aliasName" = $2,
+              "displayItemName" = $3,
+              "category" = COALESCE(NULLIF($4, ''), "category"),
+              "updatedAt" = $5
+             WHERE LOWER(TRIM("itemName")) = LOWER(TRIM($6))`,
+            [targetItem.name, nextAlias, nextDisplay, targetItem.category || "", now, customItem.name]
+          );
+          updatedRows = updItems.rowCount || 0;
+
+          if (keepAsAlias && nextAlias) {
+            const alCheck = await client.query(
+              `SELECT "id" FROM return_item_aliases WHERE LOWER(TRIM("aliasName")) = LOWER(TRIM($1)) AND LOWER(TRIM("canonicalItemName")) = LOWER(TRIM($2)) LIMIT 1`,
+              [nextAlias, targetItem.name]
+            );
+            if (alCheck.rows.length === 0) {
+              await client.query(
+                `INSERT INTO return_item_aliases ("id", "aliasName", "canonicalItemName", "displayName", "category", "createdById", "createdByName", "createdAt")
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+                [
+                  `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+                  nextAlias, targetItem.name, nextDisplay, targetItem.category || "",
+                  adminUser?.id || "u-admin", adminUser?.name || "Super Admin", now
+                ]
+              );
+            }
+          }
+
+          await client.query(
+            `UPDATE return_custom_items SET
+              "status" = 'merged', "mergedIntoItemName" = $1, "mergedIntoCategory" = $2,
+              "mergedById" = $3, "mergedByName" = $4, "mergedAt" = $5
+             WHERE "id" = $6`,
+            [targetItem.name, targetItem.category || "", adminUser?.id || "u-admin", adminUser?.name || "Super Admin", now, customItemId]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const ci = (data.returnCustomItems || []).find(c => c.id === customItemId);
+        if (!ci) return res.status(404).json({ success: false, error: "Custom item entry not found." });
+
+        const oldLower = String(ci.name || "").trim().toLowerCase();
+        const nextAlias = keepAsAlias ? ci.name.trim() : "";
+        const nextDisplay = keepAsAlias ? formatAliasDisplayName(ci.name, targetItem.name) : targetItem.name;
+
+        data.returnBatchItems = (data.returnBatchItems || []).map(it => {
+          if (String(it.itemName || "").trim().toLowerCase() === oldLower) {
+            updatedRows += 1;
+            return {
+              ...it,
+              itemName: targetItem.name,
+              aliasName: nextAlias,
+              displayItemName: nextDisplay,
+              category: targetItem.category || it.category,
+              updatedAt: now
+            };
+          }
+          return it;
+        });
+
+        if (keepAsAlias && nextAlias) {
+          const existsAl = (data.returnItemAliases || []).some(
+            a => a.aliasName.toLowerCase() === nextAlias.toLowerCase() && a.canonicalItemName.toLowerCase() === targetItem.name.toLowerCase()
+          );
+          if (!existsAl) {
+            data.returnItemAliases.push({
+              id: `ret-alias-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+              aliasName: nextAlias,
+              canonicalItemName: targetItem.name,
+              displayName: nextDisplay,
+              category: targetItem.category || "",
+              createdById: adminUser?.id || "u-admin",
+              createdByName: adminUser?.name || "Super Admin",
+              createdAt: now
+            });
+          }
+        }
+
+        ci.status = "merged";
+        ci.mergedIntoItemName = targetItem.name;
+        ci.mergedIntoCategory = targetItem.category || "";
+        ci.mergedById = adminUser?.id || "u-admin";
+        ci.mergedByName = adminUser?.name || "Super Admin";
+        ci.mergedAt = now;
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_ITEM_MERGED", targetItemName: targetItem.name });
+      res.json({ success: true, targetItemName: targetItem.name, updatedRows });
+    } catch (err) {
+      console.error("POST /api/returns/admin/merge-item error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to merge custom item." });
+    }
+  });
+
+  router.post("/admin/promote-item", requireSuperAdmin, async (req, res) => {
+    try {
+      const customItemId = String(req.body?.customItemId || "").trim();
+      if (!customItemId) {
+        return res.status(400).json({ success: false, error: "customItemId is required." });
+      }
+      const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
+      const adminUser = await resolveSuperAdminUser(adminIdentifier);
+      const now = new Date().toISOString();
+
+      if (isPg()) {
+        const client = await getPool().connect();
+        try {
+          await client.query("BEGIN");
+          const ciRes = await client.query(`SELECT * FROM return_custom_items WHERE "id" = $1 FOR UPDATE`, [customItemId]);
+          const ci = ciRes.rows[0];
+          if (!ci) {
+            await client.query("ROLLBACK");
+            return res.status(404).json({ success: false, error: "Custom item entry not found." });
+          }
+          const existingCheck = await client.query(
+            `SELECT "id", "name" FROM items WHERE LOWER(TRIM("name")) = LOWER(TRIM($1)) LIMIT 1`,
+            [ci.name]
+          );
+          if (existingCheck.rows.length === 0) {
+            await client.query(
+              `INSERT INTO items ("id", "name", "category", "itemType", "unit", "currentStock", "createdBy")
+               VALUES ($1, $2, $3, 'FG', $4, 0, $5)`,
+              [
+                `item-fg-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+                ci.name.trim(),
+                ci.category || "General",
+                ci.unit || "Pcs",
+                adminUser?.name || "Super Admin"
+              ]
+            );
+          }
+          await client.query(
+            `UPDATE return_custom_items SET
+              "status" = 'promoted', "mergedIntoItemName" = $1, "mergedIntoCategory" = $2,
+              "mergedById" = $3, "mergedByName" = $4, "mergedAt" = $5
+             WHERE "id" = $6`,
+            [ci.name.trim(), ci.category || "General", adminUser?.id || "u-admin", adminUser?.name || "Super Admin", now, customItemId]
+          );
+          await client.query("COMMIT");
+        } catch (txErr) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw txErr;
+        } finally {
+          client.release();
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const ci = (data.returnCustomItems || []).find(c => c.id === customItemId);
+        if (!ci) return res.status(404).json({ success: false, error: "Custom item entry not found." });
+        data.items = data.items || [];
+        if (!data.items.some(i => String(i.name || "").trim().toLowerCase() === ci.name.trim().toLowerCase())) {
+          data.items.push({
+            id: `item-fg-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+            name: ci.name.trim(),
+            category: ci.category || "General",
+            itemType: "FG",
+            unit: ci.unit || "Pcs",
+            currentStock: 0,
+            createdBy: adminUser?.name || "Super Admin"
+          });
+        }
+        ci.status = "promoted";
+        ci.mergedIntoItemName = ci.name.trim();
+        ci.mergedIntoCategory = ci.category || "General";
+        ci.mergedById = adminUser?.id || "u-admin";
+        ci.mergedByName = adminUser?.name || "Super Admin";
+        ci.mergedAt = now;
+        writeLocalJson(data);
+      }
+
+      broadcastReturnEvent({ action: "CUSTOM_ITEM_PROMOTED" });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("POST /api/returns/admin/promote-item error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to add custom item to catalog." });
+    }
+  });
+
+  // Admin Table Comparison: Aggregates Return & Rejection strictly by canonical itemName (e.g. Dc104 only)
+  // and compares against main Item Catalog & IMS Stock table
+  router.get("/admin/compare-stock", requireSuperAdmin, async (req, res) => {
+    try {
+      const masters = await fetchExistingDbMasters();
+      const officialMap = new Map((masters.officialItems || []).map(i => [i.name.toLowerCase(), i]));
+
+      let returnRows = [];
+      let imsStockMap = new Map();
+
+      if (isPg()) {
+        const pool = getPool();
+        const [retRes, imsRes] = await Promise.all([
+          pool.query(`
+            SELECT
+              rbi."itemName",
+              rbi."displayItemName",
+              rbi."category",
+              rbi."qty",
+              rbi."condition",
+              rb."status"
+            FROM return_batch_items rbi
+            JOIN return_batches rb ON rb."id" = rbi."batchId"
+          `),
+          pool.query(`
+            SELECT
+              LOWER(TRIM("itemName")) AS "key",
+              MAX("itemName") AS "itemName",
+              COALESCE(SUM("stockQty"), 0)::bigint AS "imsNetStock",
+              COALESCE(SUM(CASE WHEN "stockQty" > 0 THEN "stockQty" ELSE 0 END), 0)::bigint AS "imsInward",
+              COALESCE(SUM(CASE WHEN "stockQty" < 0 THEN ABS("stockQty") ELSE 0 END), 0)::bigint AS "imsOutward",
+              COUNT(*)::int AS "txCount"
+            FROM ims_transactions
+            WHERE "itemName" IS NOT NULL AND TRIM("itemName") <> ''
+            GROUP BY LOWER(TRIM("itemName"))
+          `).catch(() => ({ rows: [] }))
+        ]);
+        returnRows = retRes.rows || [];
+        for (const r of imsRes.rows || []) {
+          imsStockMap.set(r.key, {
+            itemName: r.itemName,
+            imsNetStock: Number(r.imsNetStock) || 0,
+            imsInward: Number(r.imsInward) || 0,
+            imsOutward: Number(r.imsOutward) || 0,
+            txCount: Number(r.txCount) || 0
+          });
+        }
+      } else {
+        const data = readLocalJson();
+        ensureLocalReturnData(data);
+        const batchStatusMap = new Map((data.returnBatches || []).map(b => [b.id, b.status]));
+        returnRows = (data.returnBatchItems || []).map(rbi => ({
+          ...rbi,
+          status: batchStatusMap.get(rbi.batchId) || "draft"
+        }));
+        for (const tx of data.imsTransactions || []) {
+          const k = String(tx.itemName || "").trim().toLowerCase();
+          if (!k) continue;
+          const prev = imsStockMap.get(k) || { itemName: tx.itemName, imsNetStock: 0, imsInward: 0, imsOutward: 0, txCount: 0 };
+          const q = Number(tx.stockQty) || 0;
+          prev.imsNetStock += q;
+          if (q > 0) prev.imsInward += q;
+          else if (q < 0) prev.imsOutward += Math.abs(q);
+          prev.txCount += 1;
+          imsStockMap.set(k, prev);
+        }
+      }
+
+      const aggMap = new Map();
+      for (const r of returnRows) {
+        const canonical = String(r.itemName || "").trim();
+        if (!canonical) continue;
+        const key = canonical.toLowerCase();
+        if (!aggMap.has(key)) {
+          const off = officialMap.get(key);
+          const ims = imsStockMap.get(key);
+          aggMap.set(key, {
+            itemName: off ? off.name : canonical,
+            category: (off?.category || r.category || "General").trim(),
+            existsInMasterCatalog: Boolean(off),
+            returnDisplayNames: new Set(),
+            draftQty: 0,
+            pendingStoreQty: 0,
+            takenInFreshQty: 0,
+            takenInDamageQty: 0,
+            takenInTotalQty: 0,
+            returnTotalQty: 0,
+            imsNetStock: ims ? ims.imsNetStock : 0,
+            imsInward: ims ? ims.imsInward : 0,
+            imsOutward: ims ? ims.imsOutward : 0,
+            imsTxCount: ims ? ims.txCount : 0
+          });
+        }
+        const entry = aggMap.get(key);
+        const disp = String(r.displayItemName || canonical).trim();
+        if (disp) entry.returnDisplayNames.add(disp);
+        const qty = Number(r.qty) || 0;
+        entry.returnTotalQty += qty;
+        if (r.status === "draft") entry.draftQty += qty;
+        else if (r.status === "submitted") entry.pendingStoreQty += qty;
+        else if (r.status === "taken_in") {
+          entry.takenInTotalQty += qty;
+          if (r.condition === "Fresh") entry.takenInFreshQty += qty;
+          else entry.takenInDamageQty += qty;
+        }
+      }
+
+      const rows = Array.from(aggMap.values())
+        .map(r => ({
+          ...r,
+          returnDisplayNames: Array.from(r.returnDisplayNames)
+        }))
+        .sort((a, b) => b.returnTotalQty - a.returnTotalQty || a.itemName.localeCompare(b.itemName));
+
+      res.json({ success: true, rows });
+    } catch (err) {
+      console.error("GET /api/returns/admin/compare-stock error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to compare return items with stock table." });
     }
   });
 

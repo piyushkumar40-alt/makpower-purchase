@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { PackageCheck, RefreshCw, Radio, Layers, ShieldCheck } from "lucide-react";
 import ReturnDepartmentView from "./ReturnDepartmentView";
 import RejectionDepartmentView from "./RejectionDepartmentView";
+import AdminMergeCompareView from "./AdminMergeCompareView";
 
 export default function ReturnRejectionWorkspace({
   currentUser,
@@ -13,10 +14,19 @@ export default function ReturnRejectionWorkspace({
   const isSuperAdmin = currentUser?.role === "superadmin";
   const isRejectionOnly = currentUser?.role === "rejection_dept";
 
-  const [adminSubView, setAdminSubView] = useState("return_dept"); // "return_dept" | "rejection_dept"
+  const [adminSubView, setAdminSubView] = useState("return_dept"); // "return_dept" | "rejection_dept" | "admin_merge"
   const [internalPageMode, setInternalPageMode] = useState("home");
   const [internalEditId, setInternalEditId] = useState(null);
-  const [masters, setMasters] = useState({ parties: [], items: [], categories: [] });
+  const [masters, setMasters] = useState({
+    parties: [],
+    officialParties: [],
+    items: [],
+    officialItems: [],
+    categories: [],
+    aliases: [],
+    customParties: [],
+    customItems: []
+  });
   const [batches, setBatches] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -61,8 +71,13 @@ export default function ReturnRejectionWorkspace({
       } else {
         setMasters({
           parties: mastersData.parties || [],
+          officialParties: mastersData.officialParties || [],
           items: mastersData.items || [],
-          categories: mastersData.categories || []
+          officialItems: mastersData.officialItems || [],
+          categories: mastersData.categories || [],
+          aliases: mastersData.aliases || [],
+          customParties: mastersData.customParties || [],
+          customItems: mastersData.customItems || []
         });
       }
       if (!batchesRes.ok || !batchesData?.success) {
@@ -222,6 +237,61 @@ export default function ReturnRejectionWorkspace({
     }
   };
 
+  const handleAddCustomParty = async (payload) => {
+    try {
+      const res = await authFetch("/api/returns/custom-parties", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to add new party." };
+      }
+      await loadSystemData(true);
+      return data;
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to add new party." };
+    }
+  };
+
+  const handleAddCustomItem = async (payload) => {
+    try {
+      const res = await authFetch("/api/returns/custom-items", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to add new item." };
+      }
+      await loadSystemData(true);
+      return data;
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to add new item." };
+    }
+  };
+
+  const handleAddItemAlias = async (payload) => {
+    try {
+      const res = await authFetch("/api/returns/item-aliases", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, error: data.error || "Failed to save item alias." };
+      }
+      await loadSystemData(true);
+      return data;
+    } catch (err) {
+      return { success: false, error: err.message || "Failed to save item alias." };
+    }
+  };
+
+  const pendingMergeCount =
+    (masters.customParties || []).filter(p => p.status === "pending").length +
+    (masters.customItems || []).filter(i => i.status === "pending").length;
+
   const activeDepartmentMode = isSuperAdmin
     ? adminSubView
     : isRejectionOnly
@@ -306,6 +376,26 @@ export default function ReturnRejectionWorkspace({
               >
                 🏬 Rejection Store
               </button>
+              <button
+                type="button"
+                onClick={() => setAdminSubView("admin_merge")}
+                className={`btn btn-sm ${adminSubView === "admin_merge" ? "btn-primary" : "btn-secondary"}`}
+              >
+                🔀 Merge &amp; Compare
+                {pendingMergeCount > 0 && (
+                  <span
+                    className="badge"
+                    style={{
+                      marginLeft: "6px",
+                      background: "rgba(245, 158, 11, 0.28)",
+                      color: "#fbbf24",
+                      fontSize: "0.7rem"
+                    }}
+                  >
+                    {pendingMergeCount}
+                  </span>
+                )}
+              </button>
             </div>
           )}
 
@@ -358,6 +448,16 @@ export default function ReturnRejectionWorkspace({
           onFinalSubmitBatch={handleFinalSubmitBatch}
           onDeleteBatch={handleDeleteBatch}
           onMarkNotificationsRead={handleMarkNotificationsRead}
+          onAddCustomParty={handleAddCustomParty}
+          onAddCustomItem={handleAddCustomItem}
+          onAddItemAlias={handleAddItemAlias}
+        />
+      ) : activeDepartmentMode === "admin_merge" && isSuperAdmin ? (
+        <AdminMergeCompareView
+          masters={masters}
+          batches={batches}
+          authFetch={authFetch}
+          onDataChanged={() => loadSystemData(true)}
         />
       ) : (
         <RejectionDepartmentView

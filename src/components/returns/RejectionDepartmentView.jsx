@@ -33,14 +33,6 @@ export default function RejectionDepartmentView({
   const [savingStoreEdits, setSavingStoreEdits] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
 
-  const itemOptions = useMemo(() => {
-    return (masters?.items || []).map(it => ({
-      value: it.name,
-      label: it.name,
-      sublabel: it.category ? `Category: ${it.category}` : "FG Item"
-    }));
-  }, [masters?.items]);
-
   const itemsLookup = useMemo(() => {
     const map = new Map();
     for (const it of masters?.items || []) {
@@ -48,6 +40,36 @@ export default function RejectionDepartmentView({
     }
     return map;
   }, [masters?.items]);
+
+  const aliasLookup = useMemo(() => {
+    const map = new Map();
+    for (const al of masters?.aliases || []) {
+      const disp = al.displayName || (al.aliasName ? `${al.aliasName}/${al.canonicalItemName}` : al.canonicalItemName);
+      if (disp) map.set(disp.toLowerCase(), { ...al, displayName: disp });
+    }
+    return map;
+  }, [masters?.aliases]);
+
+  const itemOptions = useMemo(() => {
+    const baseOpts = (masters?.items || []).map(it => ({
+      value: it.name,
+      label: it.isCustomPending ? `${it.name} (New)` : it.name,
+      sublabel: it.isCustomPending
+        ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
+        : it.category
+        ? `Category: ${it.category}`
+        : "FG Item"
+    }));
+    const aliasOpts = (masters?.aliases || []).map(al => {
+      const disp = al.displayName || (al.aliasName ? `${al.aliasName}/${al.canonicalItemName}` : al.canonicalItemName);
+      return {
+        value: disp,
+        label: disp,
+        sublabel: `Return Alias → ${al.canonicalItemName}${al.category ? ` • ${al.category}` : ""}`
+      };
+    });
+    return [...aliasOpts, ...baseOpts];
+  }, [masters?.items, masters?.aliases]);
 
   const pendingBatches = useMemo(() => (batches || []).filter(b => b.status === "submitted"), [batches]);
   const takenInBatches = useMemo(() => (batches || []).filter(b => b.status === "taken_in"), [batches]);
@@ -83,6 +105,7 @@ export default function RejectionDepartmentView({
       if (headerMatch) return true;
       return (b.items || []).some(
         it =>
+          String(it.displayItemName || it.itemName || "").toLowerCase().includes(q) ||
           String(it.itemName || "").toLowerCase().includes(q) ||
           String(it.category || "").toLowerCase().includes(q) ||
           String(it.remarks || "").toLowerCase().includes(q)
@@ -96,18 +119,21 @@ export default function RejectionDepartmentView({
     for (const b of takenInBatches) {
       for (const it of b.items || []) {
         if (conditionFilter !== "all" && it.condition !== conditionFilter) continue;
+        const dispName = it.displayItemName || it.itemName;
         if (
           q &&
+          !String(dispName || "").toLowerCase().includes(q) &&
           !String(it.itemName || "").toLowerCase().includes(q) &&
           !String(it.category || "").toLowerCase().includes(q) &&
           !String(b.partyName || "").toLowerCase().includes(q)
         ) {
           continue;
         }
-        const key = `${it.itemName}__${it.category || "General"}`;
+        const key = `${dispName}__${it.category || "General"}`;
         if (!map.has(key)) {
           map.set(key, {
-            itemName: it.itemName,
+            itemName: dispName,
+            canonicalItemName: it.itemName,
             category: it.category || "General",
             freshQty: 0,
             damageQty: 0,
@@ -133,7 +159,10 @@ export default function RejectionDepartmentView({
     setEditableItems(
       (batch.items || []).map(it => ({
         id: it.id,
-        itemName: it.itemName || "",
+        itemName: it.displayItemName || it.itemName || "",
+        canonicalItemName: it.itemName || "",
+        aliasName: it.aliasName || "",
+        displayItemName: it.displayItemName || it.itemName || "",
         category: it.category || "",
         qty: String(it.qty ?? ""),
         condition: it.condition || "Fresh",
@@ -146,13 +175,36 @@ export default function RejectionDepartmentView({
   };
 
   const handleUpdateInspectItemName = (index, val) => {
-    const matched = itemsLookup.get(String(val || "").trim().toLowerCase());
+    const cleanVal = String(val || "").trim();
+    const matchedAlias = aliasLookup.get(cleanVal.toLowerCase());
+    if (matchedAlias) {
+      const canonical = itemsLookup.get(String(matchedAlias.canonicalItemName || "").toLowerCase());
+      setEditableItems(prev =>
+        prev.map((row, i) =>
+          i === index
+            ? {
+                ...row,
+                itemName: matchedAlias.displayName,
+                canonicalItemName: canonical ? canonical.name : matchedAlias.canonicalItemName,
+                aliasName: matchedAlias.aliasName || "",
+                displayItemName: matchedAlias.displayName,
+                category: canonical ? (canonical.category || row.category) : (matchedAlias.category || row.category)
+              }
+            : row
+        )
+      );
+      return;
+    }
+    const matched = itemsLookup.get(cleanVal.toLowerCase());
     setEditableItems(prev =>
       prev.map((row, i) =>
         i === index
           ? {
               ...row,
               itemName: matched ? matched.name : val,
+              canonicalItemName: matched ? matched.name : val,
+              aliasName: "",
+              displayItemName: matched ? matched.name : val,
               category: matched ? (matched.category || row.category) : row.category
             }
           : row
@@ -202,7 +254,9 @@ export default function RejectionDepartmentView({
     try {
       const payloadItems = editableItems.map(it => ({
         id: it.id,
-        itemName: String(it.itemName || "").trim(),
+        itemName: String(it.displayItemName || it.itemName || "").trim(),
+        aliasName: it.aliasName || "",
+        displayItemName: it.displayItemName || it.itemName,
         category: it.category,
         qty: Number(it.qty)
       }));
@@ -237,7 +291,9 @@ export default function RejectionDepartmentView({
     try {
       const payloadItems = editableItems.map(it => ({
         id: it.id,
-        itemName: String(it.itemName || "").trim(),
+        itemName: String(it.displayItemName || it.itemName || "").trim(),
+        aliasName: it.aliasName || "",
+        displayItemName: it.displayItemName || it.itemName,
         category: it.category,
         qty: Number(it.qty)
       }));
@@ -260,14 +316,39 @@ export default function RejectionDepartmentView({
     if (!window.XLSX) return;
     const wb = window.XLSX.utils.book_new();
     if (activeTab === "summary") {
-      const rows = itemWiseSummary.map(r => ({
-        "Item Name": r.itemName,
-        "Category": r.category,
-        "Fresh Qty": r.freshQty,
-        "Damage Qty": r.damageQty,
-        "Total Taken In Qty": r.totalQty,
-        "Lots Count": r.lotsCount
-      }));
+      let rows;
+      if (isSuperAdmin) {
+        const canonicalMap = new Map();
+        for (const r of itemWiseSummary) {
+          const canon = String(r.canonicalItemName || r.itemName || "").trim();
+          const key = `${canon.toLowerCase()}__${(r.category || "General").toLowerCase()}`;
+          if (!canonicalMap.has(key)) {
+            canonicalMap.set(key, {
+              "Item Name": canon,
+              "Category": r.category,
+              "Fresh Qty": 0,
+              "Damage Qty": 0,
+              "Total Taken In Qty": 0,
+              "Lots Count": 0
+            });
+          }
+          const entry = canonicalMap.get(key);
+          entry["Fresh Qty"] += Number(r.freshQty) || 0;
+          entry["Damage Qty"] += Number(r.damageQty) || 0;
+          entry["Total Taken In Qty"] += Number(r.totalQty) || 0;
+          entry["Lots Count"] += Number(r.lotsCount) || 0;
+        }
+        rows = Array.from(canonicalMap.values());
+      } else {
+        rows = itemWiseSummary.map(r => ({
+          "Item Name": r.itemName,
+          "Category": r.category,
+          "Fresh Qty": r.freshQty,
+          "Damage Qty": r.damageQty,
+          "Total Taken In Qty": r.totalQty,
+          "Lots Count": r.lotsCount
+        }));
+      }
       const ws = window.XLSX.utils.json_to_sheet(rows);
       window.XLSX.utils.book_append_sheet(wb, ws, "Store_Item_Summary");
       window.XLSX.writeFile(wb, `Rejection_Store_Stock_Summary_${getTodayDateStr()}.xlsx`);
@@ -284,7 +365,7 @@ export default function RejectionDepartmentView({
           "Receive Date": b.receiveDate,
           "Open Date": b.openDate || "",
           "Open Time": b.openTime || "",
-          "Item Name": it.itemName,
+          "Item Name": isSuperAdmin ? it.itemName : (it.displayItemName || it.itemName),
           "Category": it.category,
           "Qty": it.qty,
           "Condition": it.condition,
@@ -603,7 +684,14 @@ export default function RejectionDepartmentView({
                                 {(b.items || []).map((it, idx) => (
                                   <tr key={it.id || idx}>
                                     <td>{idx + 1}</td>
-                                    <td style={{ fontWeight: 600 }}>{it.itemName}</td>
+                                    <td style={{ fontWeight: 600 }}>
+                                      <span>{it.displayItemName || it.itemName}</span>
+                                      {isSuperAdmin && it.aliasName && (
+                                        <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                          (DB: {it.itemName})
+                                        </span>
+                                      )}
+                                    </td>
                                     <td>{it.category}</td>
                                     <td style={{ fontWeight: 700 }}>{it.qty}</td>
                                     <td>

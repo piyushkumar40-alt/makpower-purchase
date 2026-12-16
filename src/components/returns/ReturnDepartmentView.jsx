@@ -28,9 +28,25 @@ function createEmptyHeader() {
   };
 }
 
+function formatAliasDisplayName(aliasName, canonicalName) {
+  const cleanCanonical = String(canonicalName || "").trim();
+  let cleanAlias = String(aliasName || "").trim();
+  if (!cleanAlias) return cleanCanonical;
+  if (!cleanCanonical) return cleanAlias;
+  const suffix = `/${cleanCanonical}`;
+  if (cleanAlias.toLowerCase().endsWith(suffix.toLowerCase())) {
+    cleanAlias = cleanAlias.slice(0, cleanAlias.length - suffix.length).trim();
+  }
+  cleanAlias = cleanAlias.replace(/\/+$/, "").trim();
+  if (!cleanAlias) return cleanCanonical;
+  return `${cleanAlias}/${cleanCanonical}`;
+}
+
 function createEmptyItemDraft() {
   return {
     itemName: "",
+    aliasName: "",
+    displayItemName: "",
     category: "",
     qty: "",
     condition: "Fresh",
@@ -52,7 +68,9 @@ export default function ReturnDepartmentView({
   onSaveBatch,
   onFinalSubmitBatch,
   onDeleteBatch,
-  onMarkNotificationsRead
+  onMarkNotificationsRead,
+  onAddCustomParty,
+  onAddCustomItem
 }) {
   const initialBatch = useMemo(() => {
     if (pageMode !== "create" || !initialEditBatchId) return null;
@@ -81,6 +99,8 @@ export default function ReturnDepartmentView({
       ? (initialBatch.items || []).map(it => ({
           id: it.id,
           itemName: it.itemName,
+          aliasName: it.aliasName || "",
+          displayItemName: it.displayItemName || it.itemName,
           category: it.category || "",
           qty: Number(it.qty) || 0,
           condition: it.condition || "Fresh",
@@ -90,6 +110,12 @@ export default function ReturnDepartmentView({
       : []
   );
   const [itemInput, setItemInput] = useState(createEmptyItemDraft);
+  const [showNewPartyModal, setShowNewPartyModal] = useState(false);
+  const [newPartyForm, setNewPartyForm] = useState({ name: "", city: "", state: "", phone: "" });
+  const [savingNewParty, setSavingNewParty] = useState(false);
+  const [showNewItemModal, setShowNewItemModal] = useState(false);
+  const [newItemForm, setNewItemForm] = useState({ name: "", category: "", unit: "Pcs" });
+  const [savingNewItem, setSavingNewItem] = useState(false);
   const [selectedRowIds, setSelectedRowIds] = useState([]);
   const [bulkQtyInput, setBulkQtyInput] = useState("");
   const [bulkRemarksInput, setBulkRemarksInput] = useState("");
@@ -134,18 +160,50 @@ export default function ReturnDepartmentView({
   const partyOptions = useMemo(() => {
     return (masters?.parties || []).map(p => ({
       value: p.name,
-      label: p.name,
-      sublabel: [p.city, p.state].filter(Boolean).join(", ") || undefined
+      label: p.isCustomPending ? `${p.name} (New)` : p.name,
+      sublabel: p.isCustomPending
+        ? `New Party • Pending Admin Merge${[p.city, p.state].filter(Boolean).length ? ` • ${[p.city, p.state].filter(Boolean).join(", ")}` : ""}`
+        : [p.city, p.state].filter(Boolean).join(", ") || undefined
     }));
   }, [masters?.parties]);
 
-  const itemOptions = useMemo(() => {
-    return (masters?.items || []).map(it => ({
-      value: it.name,
-      label: it.name,
-      sublabel: it.category ? `Category: ${it.category}` : "FG Item"
-    }));
+  const itemsLookup = useMemo(() => {
+    const map = new Map();
+    for (const it of masters?.items || []) {
+      map.set(it.name.toLowerCase(), it);
+    }
+    return map;
   }, [masters?.items]);
+
+  const aliasLookup = useMemo(() => {
+    const map = new Map();
+    for (const al of masters?.aliases || []) {
+      const disp = formatAliasDisplayName(al.aliasName, al.canonicalItemName);
+      map.set(disp.toLowerCase(), { ...al, displayName: disp });
+    }
+    return map;
+  }, [masters?.aliases]);
+
+  const itemOptions = useMemo(() => {
+    const baseOpts = (masters?.items || []).map(it => ({
+      value: it.name,
+      label: it.isCustomPending ? `${it.name} (New)` : it.name,
+      sublabel: it.isCustomPending
+        ? `New Item • Pending Admin Merge${it.category ? ` • ${it.category}` : ""}`
+        : it.category
+        ? `Category: ${it.category}`
+        : "FG Item"
+    }));
+    const aliasOpts = (masters?.aliases || []).map(al => {
+      const disp = formatAliasDisplayName(al.aliasName, al.canonicalItemName);
+      return {
+        value: disp,
+        label: disp,
+        sublabel: `Return Alias → ${al.canonicalItemName}${al.category ? ` • ${al.category}` : ""}`
+      };
+    });
+    return [...aliasOpts, ...baseOpts];
+  }, [masters?.items, masters?.aliases]);
 
   const categoryOptions = useMemo(() => {
     const cats = new Set(masters?.categories || []);
@@ -158,14 +216,6 @@ export default function ReturnDepartmentView({
       .sort((a, b) => a.localeCompare(b))
       .map(c => ({ value: c, label: c }));
   }, [masters?.categories, masters?.items]);
-
-  const itemsLookup = useMemo(() => {
-    const map = new Map();
-    for (const it of masters?.items || []) {
-      map.set(it.name.toLowerCase(), it);
-    }
-    return map;
-  }, [masters?.items]);
 
   const batchesWithPendency = useMemo(() => {
     return (batches || []).map(b => ({
@@ -216,13 +266,18 @@ export default function ReturnDepartmentView({
 
   const filterItemOptions = useMemo(() => {
     const names = new Set((masters?.items || []).map(i => i.name).filter(Boolean));
+    for (const al of masters?.aliases || []) {
+      const disp = formatAliasDisplayName(al.aliasName, al.canonicalItemName);
+      if (disp) names.add(disp);
+    }
     for (const b of batches || []) {
       for (const it of b.items || []) {
+        if (it.displayItemName) names.add(it.displayItemName);
         if (it.itemName) names.add(it.itemName);
       }
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b)).map(v => ({ value: v, label: v }));
-  }, [masters?.items, batches]);
+  }, [masters?.items, masters?.aliases, batches]);
 
   const filterCategoryOptions = useMemo(() => {
     const cats = new Set(categoryOptions.map(c => c.value));
@@ -276,7 +331,16 @@ export default function ReturnDepartmentView({
 
       if (repQ && !String(b.replacementNo || "").toLowerCase().includes(repQ)) return false;
       if (partyQ && String(b.partyName || "").trim().toLowerCase() !== partyQ) return false;
-      if (itemQ && !(b.items || []).some(it => String(it.itemName || "").trim().toLowerCase() === itemQ)) return false;
+      if (
+        itemQ &&
+        !(b.items || []).some(
+          it =>
+            String(it.displayItemName || it.itemName || "").trim().toLowerCase() === itemQ ||
+            String(it.itemName || "").trim().toLowerCase() === itemQ
+        )
+      ) {
+        return false;
+      }
       if (catQ && !(b.items || []).some(it => String(it.category || "").trim().toLowerCase() === catQ)) return false;
 
       if (!q) return true;
@@ -288,6 +352,7 @@ export default function ReturnDepartmentView({
       if (headerMatch) return true;
       return (b.items || []).some(
         it =>
+          String(it.displayItemName || it.itemName || "").toLowerCase().includes(q) ||
           String(it.itemName || "").toLowerCase().includes(q) ||
           String(it.category || "").toLowerCase().includes(q) ||
           String(it.remarks || "").toLowerCase().includes(q)
@@ -336,6 +401,8 @@ export default function ReturnDepartmentView({
       (batch.items || []).map(it => ({
         id: it.id,
         itemName: it.itemName,
+        aliasName: it.aliasName || "",
+        displayItemName: it.displayItemName || it.itemName,
         category: it.category || "",
         qty: Number(it.qty) || 0,
         condition: it.condition || "Fresh",
@@ -356,11 +423,56 @@ export default function ReturnDepartmentView({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const resolveSelectedItemInput = (rawName, rawAlias = "") => {
+    const cleanVal = String(rawName || "").trim();
+    const matchedDirect = itemsLookup.get(cleanVal.toLowerCase());
+    if (matchedDirect) {
+      const cleanAlias = String(rawAlias || "").trim();
+      const disp = cleanAlias ? formatAliasDisplayName(cleanAlias, matchedDirect.name) : matchedDirect.name;
+      const normalizedAlias = cleanAlias && disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+      return {
+        canonicalItem: matchedDirect,
+        aliasName: normalizedAlias,
+        displayItemName: disp
+      };
+    }
+    const matchedAlias = aliasLookup.get(cleanVal.toLowerCase());
+    if (matchedAlias) {
+      const canonical = itemsLookup.get(String(matchedAlias.canonicalItemName || "").toLowerCase());
+      if (canonical) {
+        const effectiveAlias = String(rawAlias || matchedAlias.aliasName || "").trim();
+        const disp = effectiveAlias ? formatAliasDisplayName(effectiveAlias, canonical.name) : canonical.name;
+        const normalizedAlias = effectiveAlias && disp.includes("/") ? disp.slice(0, disp.lastIndexOf("/")).trim() : "";
+        return {
+          canonicalItem: canonical,
+          aliasName: normalizedAlias,
+          displayItemName: disp
+        };
+      }
+    }
+    return null;
+  };
+
   const handleSelectItemName = (name) => {
-    const matched = itemsLookup.get(String(name || "").trim().toLowerCase());
+    const cleanVal = String(name || "").trim();
+    const matchedAlias = aliasLookup.get(cleanVal.toLowerCase());
+    if (matchedAlias) {
+      const canonical = itemsLookup.get(String(matchedAlias.canonicalItemName || "").toLowerCase());
+      setItemInput(prev => ({
+        ...prev,
+        itemName: canonical ? canonical.name : matchedAlias.canonicalItemName,
+        aliasName: matchedAlias.aliasName || "",
+        displayItemName: formatAliasDisplayName(matchedAlias.aliasName, canonical ? canonical.name : matchedAlias.canonicalItemName),
+        category: canonical ? (canonical.category || "") : (matchedAlias.category || "")
+      }));
+      return;
+    }
+    const matched = itemsLookup.get(cleanVal.toLowerCase());
     setItemInput(prev => ({
       ...prev,
       itemName: matched ? matched.name : name,
+      aliasName: "",
+      displayItemName: matched ? matched.name : name,
       category: matched ? (matched.category || "") : ""
     }));
   };
@@ -368,17 +480,18 @@ export default function ReturnDepartmentView({
   const handleAddItemRow = () => {
     setFormError("");
     if (!itemInput.itemName) {
-      setFormError("Select an FG Item Name from the database list.");
+      setFormError("Select an FG Item Name or add a new item.");
       setTimeout(() => itemSelectTriggerRef.current?.focus(), 10);
       return false;
     }
-    const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
-    if (!matched) {
-      setFormError("Selected Item Name must be an FG item from the existing database.");
+    const resolved = resolveSelectedItemInput(itemInput.displayItemName || itemInput.itemName, itemInput.aliasName);
+    if (!resolved) {
+      setFormError("Selected Item Name must be from the list or added via \"+ New Item\".");
       setTimeout(() => itemSelectTriggerRef.current?.focus(), 10);
       return false;
     }
-    const resolvedCategory = String(itemInput.category || matched.category || "General").trim();
+    const { canonicalItem, aliasName, displayItemName } = resolved;
+    const resolvedCategory = String(itemInput.category || canonicalItem.category || "General").trim();
     const qtyNum = Number(itemInput.qty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       setFormError("Item Qty must be greater than 0.");
@@ -387,7 +500,9 @@ export default function ReturnDepartmentView({
     }
     const newRow = {
       id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      itemName: matched.name,
+      itemName: canonicalItem.name,
+      aliasName,
+      displayItemName,
       category: resolvedCategory,
       qty: qtyNum,
       condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
@@ -396,6 +511,76 @@ export default function ReturnDepartmentView({
     setDraftItems(prev => [...prev, newRow]);
     setItemInput(createEmptyItemDraft());
     return true;
+  };
+
+  const handleCreateNewPartySubmit = async (e) => {
+    e.preventDefault();
+    if (!onAddCustomParty) return;
+    setFormError("");
+    if (!newPartyForm.name.trim()) {
+      setFormError("Enter the new Party Name.");
+      return;
+    }
+    setSavingNewParty(true);
+    try {
+      const res = await onAddCustomParty({
+        name: newPartyForm.name.trim(),
+        city: newPartyForm.city.trim(),
+        state: newPartyForm.state.trim(),
+        phone: newPartyForm.phone.trim()
+      });
+      if (!res.success) {
+        setFormError(res.error || "Failed to add new party.");
+        return;
+      }
+      const chosen = res.resolvedName || res.party?.name || newPartyForm.name.trim();
+      setHeader(prev => ({ ...prev, partyName: chosen }));
+      setFormSuccess(
+        res.message || `Added new party "${chosen}" (saved in staging table for Admin merge).`
+      );
+      setNewPartyForm({ name: "", city: "", state: "", phone: "" });
+      setShowNewPartyModal(false);
+    } finally {
+      setSavingNewParty(false);
+    }
+  };
+
+  const handleCreateNewItemSubmit = async (e) => {
+    e.preventDefault();
+    if (!onAddCustomItem) return;
+    setFormError("");
+    if (!newItemForm.name.trim()) {
+      setFormError("Enter the new Item Name.");
+      return;
+    }
+    setSavingNewItem(true);
+    try {
+      const res = await onAddCustomItem({
+        name: newItemForm.name.trim(),
+        category: newItemForm.category.trim() || "General",
+        unit: newItemForm.unit.trim() || "Pcs"
+      });
+      if (!res.success) {
+        setFormError(res.error || "Failed to add new item.");
+        return;
+      }
+      const chosenName = res.resolvedName || res.item?.name || newItemForm.name.trim();
+      const chosenCat = res.resolvedCategory || res.item?.category || newItemForm.category.trim() || "General";
+      setItemInput(prev => ({
+        ...prev,
+        itemName: chosenName,
+        aliasName: "",
+        displayItemName: chosenName,
+        category: chosenCat
+      }));
+      setFormSuccess(
+        res.message || `Added new item "${chosenName}" (saved in staging table for Admin merge).`
+      );
+      setNewItemForm({ name: "", category: "", unit: "Pcs" });
+      setShowNewItemModal(false);
+    } finally {
+      setSavingNewItem(false);
+    }
   };
 
   const handleUpdateDraftItemField = (index, field, val) => {
@@ -510,11 +695,13 @@ export default function ReturnDepartmentView({
   const buildCurrentPreviewBatch = () => {
     let itemsToPreview = [...draftItems];
     if (itemInput.itemName && Number(itemInput.qty) > 0) {
-      const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
-      if (matched) {
+      const resolved = resolveSelectedItemInput(itemInput.displayItemName || itemInput.itemName, itemInput.aliasName);
+      if (resolved) {
         itemsToPreview.push({
-          itemName: matched.name,
-          category: String(itemInput.category || matched.category || "").trim(),
+          itemName: resolved.canonicalItem.name,
+          aliasName: resolved.aliasName,
+          displayItemName: resolved.displayItemName,
+          category: String(itemInput.category || resolved.canonicalItem.category || "").trim(),
           qty: Number(itemInput.qty),
           condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
           remarks: String(itemInput.remarks || "").trim()
@@ -543,16 +730,18 @@ export default function ReturnDepartmentView({
 
     let itemsToSave = [...draftItems];
     if (itemInput.itemName && Number(itemInput.qty) > 0) {
-      const matched = itemsLookup.get(itemInput.itemName.trim().toLowerCase());
-      if (matched) {
-        const resolvedCat = String(itemInput.category || matched.category || "").trim();
+      const resolved = resolveSelectedItemInput(itemInput.displayItemName || itemInput.itemName, itemInput.aliasName);
+      if (resolved) {
+        const resolvedCat = String(itemInput.category || resolved.canonicalItem.category || "").trim();
         if (!resolvedCat) {
-          setFormError(`Select a Category for "${matched.name}".`);
+          setFormError(`Select a Category for "${resolved.displayItemName}".`);
           return;
         }
         itemsToSave.push({
           id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          itemName: matched.name,
+          itemName: resolved.canonicalItem.name,
+          aliasName: resolved.aliasName,
+          displayItemName: resolved.displayItemName,
           category: resolvedCat,
           qty: Number(itemInput.qty),
           condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
@@ -581,6 +770,8 @@ export default function ReturnDepartmentView({
           items: itemsToSave.map(r => ({
             id: String(r.id || "").startsWith("tmp-") ? undefined : r.id,
             itemName: r.itemName,
+            aliasName: r.aliasName || "",
+            displayItemName: r.displayItemName || r.itemName,
             category: r.category,
             qty: Number(r.qty),
             condition: r.condition,
@@ -614,6 +805,8 @@ export default function ReturnDepartmentView({
             (res.batch.items || []).map(it => ({
               id: it.id,
               itemName: it.itemName,
+              aliasName: it.aliasName || "",
+              displayItemName: it.displayItemName || it.itemName,
               category: it.category,
               qty: Number(it.qty),
               condition: it.condition,
@@ -685,7 +878,7 @@ export default function ReturnDepartmentView({
             "Time": b.openTime || "",
             "Status": b.status === "taken_in" ? "Taken by Store" : b.status === "submitted" ? "Pending at Store" : "Draft",
             "5-Day Pendency": pendencyText,
-            "Item Name": it.itemName,
+            "Item Name": isSuperAdmin ? it.itemName : (it.displayItemName || it.itemName),
             "Category": it.category,
             "Item Qty": it.qty,
             "Condition": it.condition,
@@ -842,7 +1035,19 @@ export default function ReturnDepartmentView({
           <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px" }}>
               <div style={{ gridColumn: "span 2", minWidth: "240px" }}>
-                <label className="form-label">Party Name (Existing DB Only) *</label>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                  <label className="form-label" style={{ marginBottom: 0 }}>Party Name *</label>
+                  {!isPostSubmitAppendMode && onAddCustomParty && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => setShowNewPartyModal(true)}
+                      style={{ padding: "2px 8px", fontSize: "0.73rem", borderColor: "rgba(56, 189, 248, 0.45)", color: "#38bdf8", fontWeight: 700 }}
+                    >
+                      <Plus size={12} /> New Party
+                    </button>
+                  )}
+                </div>
                 <CustomSelect
                   value={header.partyName}
                   onChange={val => setHeader(prev => ({ ...prev, partyName: val }))}
@@ -943,10 +1148,23 @@ export default function ReturnDepartmentView({
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
                 <div>
-                  <label className="form-label">FG Item Name (Existing DB Only) *</label>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+                    <label className="form-label" style={{ marginBottom: 0 }}>FG Item Name *</label>
+                    {onAddCustomItem && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => setShowNewItemModal(true)}
+                        style={{ padding: "2px 8px", fontSize: "0.73rem", borderColor: "rgba(167, 139, 250, 0.45)", color: "#a78bfa", fontWeight: 700 }}
+                      >
+                        <Plus size={12} /> New Item
+                      </button>
+                    )}
+                  </div>
                   <CustomSelect
                     triggerRef={itemSelectTriggerRef}
-                    value={itemInput.itemName}
+                    value={itemInput.displayItemName || itemInput.itemName}
                     onChange={handleSelectItemName}
                     options={itemOptions}
                     placeholder={itemOptions.length ? "Search & select FG Item..." : "No FG items in DB"}
@@ -1123,6 +1341,48 @@ export default function ReturnDepartmentView({
                   </button>
                 </div>
               </div>
+
+              {/* Optional Return-Only Alias (Different Name for Existing Item) */}
+              {itemInput.itemName && (
+                <div
+                  style={{
+                    marginTop: "10px",
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    background: "rgba(15, 23, 42, 0.35)",
+                    border: "1px dashed rgba(56, 189, 248, 0.35)",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "10px",
+                    flexWrap: "wrap"
+                  }}
+                >
+                  <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>
+                    Diff Name for <strong>{itemInput.itemName}</strong> (Optional):
+                  </span>
+                  <input
+                    type="text"
+                    tabIndex={-1}
+                    className="form-control form-control-sm"
+                    placeholder={`e.g. Tarzan → Tarzan/${itemInput.itemName}`}
+                    value={itemInput.aliasName || ""}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setItemInput(prev => ({
+                        ...prev,
+                        aliasName: val,
+                        displayItemName: val.trim() ? formatAliasDisplayName(val, prev.itemName) : prev.itemName
+                      }));
+                    }}
+                    style={{ maxWidth: "240px" }}
+                  />
+                  {itemInput.aliasName?.trim() && (
+                    <span className="badge" style={{ background: "rgba(56, 189, 248, 0.16)", color: "#38bdf8", fontSize: "0.75rem" }}>
+                      Return &amp; Rejection: {formatAliasDisplayName(itemInput.aliasName, itemInput.itemName)} • Admin Export/Compare: {itemInput.itemName}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {draftItems.length > 0 && (
                 <div style={{ marginTop: "16px" }}>
@@ -1335,7 +1595,14 @@ export default function ReturnDepartmentView({
                                 />
                               </td>
                               <td>{idx + 1}</td>
-                              <td style={{ fontWeight: 600 }}>{row.itemName}</td>
+                              <td style={{ fontWeight: 600 }}>
+                                <div>{row.displayItemName || row.itemName}</div>
+                                {row.aliasName && (
+                                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                    DB Item: {row.itemName}
+                                  </div>
+                                )}
+                              </td>
                               <td>
                                 <span className="badge" style={{ background: "rgba(129, 140, 248, 0.15)", color: "#a5b4fc" }}>
                                   {row.category || "—"}
@@ -1523,6 +1790,166 @@ export default function ReturnDepartmentView({
           </div>
         </div>
         {submitConfirmationDialog}
+        {showNewPartyModal && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(0,0,0,0.68)",
+              backdropFilter: "blur(6px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 9999,
+              padding: "16px"
+            }}
+            onClick={() => setShowNewPartyModal(false)}
+          >
+            <div className="glass-panel" style={{ maxWidth: "440px", width: "100%", padding: "22px" }} onClick={e => e.stopPropagation()}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                <h4 style={{ margin: 0, fontSize: "1.05rem" }}>Add New Party (Return Staging)</h4>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewPartyModal(false)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "12px" }}>
+                Saved separately for Return entries until Admin merges it with an existing CRM party.
+              </p>
+              <form onSubmit={handleCreateNewPartySubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div>
+                  <label className="form-label">Party Name *</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    placeholder="Enter new party name..."
+                    value={newPartyForm.name}
+                    onChange={e => setNewPartyForm(p => ({ ...p, name: e.target.value }))}
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                  <div>
+                    <label className="form-label">City</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="Optional"
+                      value={newPartyForm.city}
+                      onChange={e => setNewPartyForm(p => ({ ...p, city: e.target.value }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label">State</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="Optional"
+                      value={newPartyForm.state}
+                      onChange={e => setNewPartyForm(p => ({ ...p, state: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="form-label">Phone</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    placeholder="Optional"
+                    value={newPartyForm.phone}
+                    onChange={e => setNewPartyForm(p => ({ ...p, phone: e.target.value }))}
+                  />
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewPartyModal(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-sm btn-primary" disabled={savingNewParty}>
+                    <Plus size={14} /> {savingNewParty ? "Saving..." : "Save & Select Party"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {showNewItemModal && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(0,0,0,0.68)",
+              backdropFilter: "blur(6px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 9999,
+              padding: "16px"
+            }}
+            onClick={() => setShowNewItemModal(false)}
+          >
+            <div className="glass-panel" style={{ maxWidth: "440px", width: "100%", padding: "22px" }} onClick={e => e.stopPropagation()}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                <h4 style={{ margin: 0, fontSize: "1.05rem" }}>Add New Item (Return Staging)</h4>
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "12px" }}>
+                Saved separately for Return entries until Admin merges it with an existing catalog item.
+              </p>
+              <form onSubmit={handleCreateNewItemSubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div>
+                  <label className="form-label">Item Name *</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    placeholder="Enter new item name..."
+                    value={newItemForm.name}
+                    onChange={e => setNewItemForm(p => ({ ...p, name: e.target.value }))}
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Category *</label>
+                  <input
+                    type="text"
+                    list="return-new-item-categories"
+                    className="form-control form-control-sm"
+                    placeholder="Select or type category (e.g. Polymer, Data Cable)"
+                    value={newItemForm.category}
+                    onChange={e => setNewItemForm(p => ({ ...p, category: e.target.value }))}
+                    required
+                  />
+                  <datalist id="return-new-item-categories">
+                    {categoryOptions.map(c => (
+                      <option key={c.value} value={c.value} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="form-label">Unit</label>
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    placeholder="Pcs"
+                    value={newItemForm.unit}
+                    onChange={e => setNewItemForm(p => ({ ...p, unit: e.target.value }))}
+                  />
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowNewItemModal(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-sm btn-primary" disabled={savingNewItem}>
+                    <Plus size={14} /> {savingNewItem ? "Saving..." : "Save & Select Item"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -2083,7 +2510,14 @@ export default function ReturnDepartmentView({
                                   {b.items.map((it, idx) => (
                                     <tr key={it.id || idx}>
                                       <td>{idx + 1}</td>
-                                      <td style={{ fontWeight: 600 }}>{it.itemName}</td>
+                                      <td style={{ fontWeight: 600 }}>
+                                        <span>{it.displayItemName || it.itemName}</span>
+                                        {isSuperAdmin && it.aliasName && (
+                                          <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                            (DB: {it.itemName})
+                                          </span>
+                                        )}
+                                      </td>
                                       <td>{it.category}</td>
                                       <td style={{ fontWeight: 700 }}>{it.qty}</td>
                                       <td>

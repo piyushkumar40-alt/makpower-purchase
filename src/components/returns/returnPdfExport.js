@@ -66,8 +66,9 @@ export function getDraftPendencyInfo(batch) {
   };
 }
 
-export function downloadReturnBatchPdf(batch) {
+export function downloadReturnBatchPdf(batch, options = {}) {
   if (!batch) return;
+  const useCanonicalOnly = Boolean(options?.useCanonicalOnly);
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
   const partyHeader = String(batch.partyName || "").toUpperCase();
@@ -88,9 +89,12 @@ export function downloadReturnBatchPdf(batch) {
         } else if (rem) {
           remarksCell = rem.toUpperCase();
         }
+        const itemLabel = useCanonicalOnly
+          ? String(it.itemName || "")
+          : String(it.displayItemName || it.itemName || "");
         return [
           String(idx + 1),
-          String(it.itemName || "").toUpperCase(),
+          itemLabel.toUpperCase(),
           String(it.category || "").toUpperCase(),
           String(it.qty ?? ""),
           "",
