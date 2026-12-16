@@ -58,13 +58,19 @@ export default function ReturnRejectionWorkspace({
     setLoadError("");
     try {
       const shouldLoadNotifications = !isRejectionOnly;
-      const [mastersRes, batchesRes, notifRes] = await Promise.all([
-        authFetch("/api/returns/masters"),
-        authFetch("/api/returns/batches"),
-        shouldLoadNotifications ? authFetch("/api/returns/notifications") : Promise.resolve(null)
-      ]);
-      const mastersData = await mastersRes.json();
-      const batchesData = await batchesRes.json();
+      const fetchAll = () =>
+        Promise.all([
+          authFetch("/api/returns/masters"),
+          authFetch("/api/returns/batches"),
+          shouldLoadNotifications ? authFetch("/api/returns/notifications") : Promise.resolve(null)
+        ]);
+      let [mastersRes, batchesRes, notifRes] = await fetchAll();
+      if (mastersRes.status >= 500 || batchesRes.status >= 500) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        [mastersRes, batchesRes, notifRes] = await fetchAll();
+      }
+      const mastersData = await mastersRes.json().catch(() => null);
+      const batchesData = await batchesRes.json().catch(() => null);
       const notifData = notifRes ? await notifRes.json().catch(() => null) : null;
       if (!mastersRes.ok || !mastersData?.success) {
         setLoadError(mastersData?.error || "Unable to load Party & Item database lists.");

@@ -9663,7 +9663,8 @@ app.use("/api/returns", createReturnSystemRouter({
   getPool: () => pool,
   isPg: () => isPg,
   readLocalJson,
-  writeLocalJson
+  writeLocalJson,
+  waitForDbInit: () => dbInitPromise
 }));
 
 // Serve frontend compiled client assets in production

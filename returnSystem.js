@@ -284,9 +284,15 @@ export function ensureLocalReturnData(data) {
   return changed;
 }
 
+const pgSetupPromises = new WeakMap();
+
 export async function setupReturnSystemPg(pool) {
   if (!pool) return;
-  try {
+  if (pgSetupPromises.has(pool)) {
+    return pgSetupPromises.get(pool);
+  }
+  const runSetup = (async () => {
+    try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS return_users (
         "id" TEXT PRIMARY KEY,
@@ -490,33 +496,37 @@ export async function setupReturnSystemPg(pool) {
         [u.id, u.username, u.email, u.name, u.department, u.designation, u.phone || "", u.passwordHash, u.passwordEnc, u.status, u.createdAt, u.updatedAt]
       );
     }
-    console.log("Return & Rejection System tables verified in PostgreSQL.");
-  } catch (err) {
-    console.error("Return System PG setup warning:", err.message);
-  }
+      console.log("Return & Rejection System tables verified in PostgreSQL.");
+    } catch (err) {
+      pgSetupPromises.delete(pool);
+      console.error("Return System PG setup warning:", err.message);
+      throw err;
+    }
+  })();
+  pgSetupPromises.set(pool, runSetup);
+  return runSetup;
 }
 
-export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLocalJson }) {
+export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLocalJson, waitForDbInit }) {
   const router = express.Router();
   const returnSseClients = new Set();
-  let pgInitPromise = null;
   let pgInitDone = false;
 
   router.use(async (req, res, next) => {
-    if (isPg() && !pgInitDone) {
-      try {
-        if (!pgInitPromise) {
-          pgInitPromise = setupReturnSystemPg(getPool())
-            .then(() => { pgInitDone = true; })
-            .catch(err => {
-              pgInitPromise = null;
-              throw err;
-            });
-        }
-        await pgInitPromise;
-      } catch (err) {
-        console.error("Return System lazy PG init error:", err.message);
+    try {
+      if (typeof waitForDbInit === "function") {
+        await Promise.race([
+          waitForDbInit(),
+          new Promise(resolve => setTimeout(resolve, 12000))
+        ]).catch(() => {});
       }
+      if (isPg() && !pgInitDone) {
+        await setupReturnSystemPg(getPool());
+        pgInitDone = true;
+      }
+    } catch (err) {
+      pgInitDone = false;
+      console.error("Return System lazy PG init error:", err.message);
     }
     next();
   });
@@ -586,6 +596,23 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     ) || null;
   }
 
+  async function withPgAuthRetry(fn) {
+    try {
+      return await fn();
+    } catch (firstErr) {
+      if (isPg() && getPool()) {
+        if (firstErr?.code === "42P01") {
+          pgSetupPromises.delete(getPool());
+          pgInitDone = false;
+          await setupReturnSystemPg(getPool()).catch(() => {});
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+        return await fn();
+      }
+      throw firstErr;
+    }
+  }
+
   async function requireReturnAuth(req, res, next) {
     const authHeader = req.headers.authorization || "";
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : (req.query.token || "");
@@ -595,7 +622,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return res.status(401).json({ success: false, error: "Authentication required for Return System." });
       }
       try {
-        const user = await findUserById(decoded.id);
+        const user = await withPgAuthRetry(() => findUserById(decoded.id));
         if (!user || user.status === "inactive") {
           return res.status(401).json({ success: false, error: "Account not active or not found." });
         }
@@ -612,14 +639,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         return next();
       } catch (err) {
         console.error("Return auth verification error:", err.message);
-        return res.status(500).json({ success: false, error: "Authentication verification failed." });
+        return res.status(500).json({
+          success: false,
+          error: `Authentication verification failed (${err?.code || err?.message || "Database busy"}). Please click Refresh.`
+        });
       }
     }
 
     const adminIdentifier = String(req.headers["x-admin-id"] || req.query.adminId || req.body?.adminId || "").trim();
     if (adminIdentifier) {
       try {
-        const adminRow = await resolveSuperAdminUser(adminIdentifier);
+        const adminRow = await withPgAuthRetry(() => resolveSuperAdminUser(adminIdentifier));
         if (adminRow) {
           req.returnUser = {
             id: adminRow.id,
@@ -632,7 +662,10 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         }
       } catch (err) {
         console.error("Return SuperAdmin auth error:", err.message);
-        return res.status(500).json({ success: false, error: "Authentication verification failed." });
+        return res.status(500).json({
+          success: false,
+          error: `Authentication verification failed (${err?.code || err?.message || "Database busy"}). Please click Refresh.`
+        });
       }
     }
 
