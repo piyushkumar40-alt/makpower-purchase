@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { 
   LogOut, 
   Filter, 
@@ -393,6 +393,14 @@ export default function RahulDashboard({
     await onUpdateCargo(updatedCargo);
   };
 
+  const isRequestInTransitOrDelivered = useCallback((r) => {
+    const cargo = cargos.find(c => isCargoMatch(r.cargoId, c));
+    const stage = getOrderStage(r, cargo);
+    const isDelivered = stage.key === "received" || r.isMaterialRec === "Yes" || cargo?.isMaterialRec === "Yes" || Boolean(cargo?.receivedDate);
+    const isInTransit = !isDelivered && (stage.key === "pickedup" || stage.key === "cargo" || stage.key === "consolidated");
+    return { cargo, stage, isDelivered, isInTransit };
+  }, [cargos]);
+
   // Extract all vendors with active order quantities for Rahul Accounts
   const allVendorsWithCounts = useMemo(() => {
     const vMap = new Map();
@@ -438,6 +446,10 @@ export default function RahulDashboard({
       // Count active (non-cancelled) orders for this vendor with direct vendor priority
       const activeCount = (requests || []).filter(r => {
         if (isRequestCancelled(r)) return false;
+        if (!isNitin) {
+          const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
+          if (!isDelivered && !isInTransit) return false;
+        }
         const directVendor = (vendors || []).find(vObj => vObj && (vObj.id === r.vendorId || (vObj.name && vObj.name.trim().toLowerCase() === String(r.vendorName || '').trim().toLowerCase())));
         if (directVendor) {
           return directVendor.id === v.id || (vNameLower && directVendor.name && directVendor.name.trim().toLowerCase() === vNameLower);
@@ -454,10 +466,17 @@ export default function RahulDashboard({
         sublabel: activeCount === 1 ? "1 active order" : `${activeCount} active orders`
       };
     });
-  }, [vendors, requests, cargos]);
+  }, [vendors, requests, cargos, isNitin, isRequestInTransitOrDelivered]);
 
   const vendorOptions = useMemo(() => {
-    const totalActiveCount = (requests || []).filter(r => !isRequestCancelled(r)).length;
+    const totalActiveCount = (requests || []).filter(r => {
+      if (isRequestCancelled(r)) return false;
+      if (!isNitin) {
+        const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
+        return isDelivered || isInTransit;
+      }
+      return true;
+    }).length;
     return [
       { 
         value: "", 
@@ -467,7 +486,7 @@ export default function RahulDashboard({
       },
       ...allVendorsWithCounts
     ];
-  }, [allVendorsWithCounts, requests]);
+  }, [allVendorsWithCounts, requests, isNitin, isRequestInTransitOrDelivered]);
 
   // Filtered cargos for Step 2 Bill Verification Board
   const filteredStep2Cargos = useMemo(() => {
@@ -505,14 +524,19 @@ export default function RahulDashboard({
 
   const isLookingForCancelled = filterStage === "cancelled" || quickStatus === "cancelled";
 
-  // Filter requests: all active requests across the pipeline (or cancelled items when specifically filtering for cancelled)
+  // Filter requests: all active requests across the pipeline for Nitin, or strictly In Transit & Delivered for Rahul Accounts
   const eligibleRequests = useMemo(() => {
     return (requests || []).filter(r => {
       if (!r) return false;
       if (isLookingForCancelled) return isRequestCancelled(r);
-      return !isRequestCancelled(r);
+      if (isRequestCancelled(r)) return false;
+      if (!isNitin) {
+        const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
+        return isDelivered || isInTransit;
+      }
+      return true;
     });
-  }, [requests, isLookingForCancelled]);
+  }, [requests, isLookingForCancelled, isNitin, isRequestInTransitOrDelivered]);
 
   const isItemMarked = (r) => isNitin ? (r.packingOrderedByNitin === "Yes") : (r.purchaseUpdated === "Yes");
 
@@ -573,13 +597,13 @@ export default function RahulDashboard({
   // Multi-Level Filtered Requests
   const filteredRequests = useMemo(() => {
     return currentTabRequests.filter(r => {
-      const cargo = cargos.find(c => isCargoMatch(r.cargoId, c));
-      const stage = getOrderStage(r, cargo);
-      const isDelivered = stage.key === "received" || r.isMaterialRec === "Yes" || cargo?.isMaterialRec === "Yes" || Boolean(cargo?.receivedDate);
+      const { cargo, stage, isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
 
       // 1. Quick Status Chip Filter
       if (quickStatus === "coming") {
-        const isComing = stage.key === "pickedup" || stage.key === "cargo" || stage.key === "consolidated" || stage.key === "vendorready";
+        const isComing = isNitin
+          ? (stage.key === "pickedup" || stage.key === "cargo" || stage.key === "consolidated" || stage.key === "vendorready")
+          : isInTransit;
         if (!isComing) return false;
       } else if (quickStatus === "pipeline") {
         const inPipeline = !isDelivered && !isRequestCancelled(r);
@@ -699,7 +723,7 @@ export default function RahulDashboard({
 
       return true;
     });
-  }, [currentTabRequests, quickStatus, filterStage, filterVendor, filterPurchaser, filterCargo, filterTransport, filterCategory, filterType, dateField, fromDate, toDate, searchQuery, cargos, vendors, purchasers, isNitin, allVendorsWithCounts]);
+  }, [currentTabRequests, quickStatus, filterStage, filterVendor, filterPurchaser, filterCargo, filterTransport, filterCategory, filterType, dateField, fromDate, toDate, searchQuery, cargos, vendors, purchasers, isNitin, allVendorsWithCounts, isRequestInTransitOrDelivered]);
 
   const { items: sortedDisplayRequests, RenderSortHeader } = useSortableData(filteredRequests);
 
@@ -1090,16 +1114,23 @@ export default function RahulDashboard({
       : Array.from(new Set(eligibleRequests.map(r => getPurchaserName(r)).filter(Boolean))).map(name => ({ id: name, name }));
   }, [purchasers, eligibleRequests]);
 
-  const stageOptions = [
-    { value: "all", label: "All Stages" },
-    { value: "step1", label: "Step 1: Starting (Unpriced)" },
-    { value: "priced", label: "Step 2: Priced / In Production" },
-    { value: "vendorready", label: "Ready at Vendor" },
-    { value: "cargo", label: "Step 3: Cargo Consolidated" },
-    { value: "pickedup", label: "Step 4: In Freight Transit" },
-    { value: "received", label: "Step 5: Warehouse Received" },
-    { value: "cancelled", label: "Cancelled" }
-  ];
+  const stageOptions = isNitin
+    ? [
+        { value: "all", label: "All Stages" },
+        { value: "step1", label: "Step 1: Starting (Unpriced)" },
+        { value: "priced", label: "Step 2: Priced / In Production" },
+        { value: "vendorready", label: "Ready at Vendor" },
+        { value: "cargo", label: "Step 3: Cargo Consolidated" },
+        { value: "pickedup", label: "Step 4: In Freight Transit" },
+        { value: "received", label: "Step 5: Warehouse Received" },
+        { value: "cancelled", label: "Cancelled" }
+      ]
+    : [
+        { value: "all", label: "All Stages" },
+        { value: "cargo", label: "Step 3: Cargo Consolidated" },
+        { value: "pickedup", label: "Step 4: In Freight Transit" },
+        { value: "received", label: "Step 5: Warehouse Received" }
+      ];
 
   const purchaserOptions = useMemo(() => [
     { value: "", label: "All Purchasers" },
