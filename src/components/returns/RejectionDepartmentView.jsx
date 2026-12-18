@@ -23,7 +23,7 @@ export default function RejectionDepartmentView({
 }) {
   const [activeTab, setActiveTab] = useState("pending"); // pending | taken_in | summary
   const [searchQuery, setSearchQuery] = useState("");
-  const [conditionFilter, setConditionFilter] = useState("all"); // all | Fresh | Damage
+  const [owFilter, setOwFilter] = useState("all"); // all | Yes | No
   const [expandedIds, setExpandedIds] = useState({});
   const [inspectBatch, setInspectBatch] = useState(null);
   const [editableItems, setEditableItems] = useState([]);
@@ -82,17 +82,19 @@ export default function RejectionDepartmentView({
   const takenInBatches = useMemo(() => (batches || []).filter(b => b.status === "taken_in"), [batches]);
 
   const stats = useMemo(() => {
-    const pendingQty = pendingBatches.reduce((s, b) => s + (Number(b.totalQty) || 0), 0);
-    const takenInQty = takenInBatches.reduce((s, b) => s + (Number(b.totalQty) || 0), 0);
-    const freshTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.freshQty) || 0), 0);
-    const damageTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.damageQty) || 0), 0);
+    const pendingQty = pendingBatches.reduce((s, b) => s + (Number(b.totalQtyReceived ?? b.totalQty) || 0), 0);
+    const takenInQty = takenInBatches.reduce((s, b) => s + (Number(b.totalQtyReceived ?? b.totalQty) || 0), 0);
+    const totalCustomerQtyTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.totalCustomerQty) || 0), 0);
+    const owYesTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.owYesQty) || 0), 0);
+    const owNoTakenIn = takenInBatches.reduce((s, b) => s + (Number(b.owNoQty) || 0), 0);
     return {
       pendingCount: pendingBatches.length,
       pendingQty,
       takenInCount: takenInBatches.length,
       takenInQty,
-      freshTakenIn,
-      damageTakenIn
+      totalCustomerQtyTakenIn,
+      owYesTakenIn,
+      owNoTakenIn
     };
   }, [pendingBatches, takenInBatches]);
 
@@ -100,9 +102,9 @@ export default function RejectionDepartmentView({
     const source = activeTab === "pending" ? pendingBatches : takenInBatches;
     const q = searchQuery.trim().toLowerCase();
     return source.filter(b => {
-      if (conditionFilter !== "all") {
-        const hasCond = (b.items || []).some(it => it.condition === conditionFilter);
-        if (!hasCond) return false;
+      if (owFilter !== "all") {
+        const hasOw = (b.items || []).some(it => (String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No") === owFilter);
+        if (!hasOw) return false;
       }
       if (!q) return true;
       const headerMatch =
@@ -118,14 +120,15 @@ export default function RejectionDepartmentView({
           String(it.remarks || "").toLowerCase().includes(q)
       );
     });
-  }, [activeTab, pendingBatches, takenInBatches, searchQuery, conditionFilter]);
+  }, [activeTab, pendingBatches, takenInBatches, searchQuery, owFilter]);
 
   const itemWiseSummary = useMemo(() => {
     const map = new Map();
     const q = searchQuery.trim().toLowerCase();
     for (const b of takenInBatches) {
       for (const it of b.items || []) {
-        if (conditionFilter !== "all" && it.condition !== conditionFilter) continue;
+        const itemOw = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+        if (owFilter !== "all" && itemOw !== owFilter) continue;
         const dispName = it.displayItemName || it.itemName;
         if (
           q &&
@@ -142,24 +145,29 @@ export default function RejectionDepartmentView({
             itemName: dispName,
             canonicalItemName: it.itemName,
             category: it.category || "General",
-            freshQty: 0,
-            damageQty: 0,
+            customerQty: 0,
+            qtyReceived: 0,
+            owYesQty: 0,
+            owNoQty: 0,
             totalQty: 0,
             lotsCount: 0,
             batchIds: new Set()
           });
         }
         const entry = map.get(key);
-        const qty = Number(it.qty) || 0;
-        if (it.condition === "Fresh") entry.freshQty += qty;
-        else entry.damageQty += qty;
+        const qty = Number(it.qtyReceived ?? it.qty) || 0;
+        const custQty = Number(it.customerQty) || 0;
+        entry.customerQty += custQty;
+        entry.qtyReceived += qty;
+        if (itemOw === "Yes") entry.owYesQty += qty;
+        else entry.owNoQty += qty;
         entry.totalQty += qty;
         entry.batchIds.add(b.id);
         entry.lotsCount = entry.batchIds.size;
       }
     }
     return Array.from(map.values()).sort((a, b) => b.totalQty - a.totalQty);
-  }, [takenInBatches, searchQuery, conditionFilter]);
+  }, [takenInBatches, searchQuery, owFilter]);
 
   const handleOpenInspect = (batch) => {
     setInspectBatch(batch);
@@ -171,8 +179,9 @@ export default function RejectionDepartmentView({
         aliasName: it.aliasName || "",
         displayItemName: it.displayItemName || it.itemName || "",
         category: it.category || "",
-        qty: String(it.qty ?? ""),
-        condition: it.condition || "Fresh",
+        customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : String(it.customerQty),
+        qty: String(it.qtyReceived ?? it.qty ?? ""),
+        ow: String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
         remarks: it.remarks || ""
       }))
     );
@@ -225,6 +234,12 @@ export default function RejectionDepartmentView({
     );
   };
 
+  const handleUpdateInspectItemOw = (index, val) => {
+    setEditableItems(prev =>
+      prev.map((row, i) => (i === index ? { ...row, ow: val === "Yes" ? "Yes" : "No" } : row))
+    );
+  };
+
   const validateEditableItems = () => {
     for (let i = 0; i < editableItems.length; i++) {
       const it = editableItems[i];
@@ -233,20 +248,17 @@ export default function RejectionDepartmentView({
       }
       const q = Number(it.qty);
       if (!Number.isFinite(q) || q <= 0) {
-        return `Row ${i + 1} (${it.itemName}): Qty must be greater than 0.`;
+        return `Row ${i + 1} (${it.itemName}): Qty Received must be greater than 0.`;
       }
     }
     return null;
   };
 
   const inspectSummary = useMemo(() => {
-    const fresh = editableItems
-      .filter(i => i.condition === "Fresh")
-      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
-    const dmg = editableItems
-      .filter(i => i.condition === "Damage")
-      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
-    return { fresh, dmg };
+    const custTotal = editableItems.reduce((s, i) => s + (Number(i.customerQty) || 0), 0);
+    const recvTotal = editableItems.reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    const owYesCount = editableItems.filter(i => i.ow === "Yes").length;
+    return { custTotal, recvTotal, owYesCount };
   }, [editableItems]);
 
   const handleSaveStoreEditsOnly = async () => {
@@ -265,7 +277,10 @@ export default function RejectionDepartmentView({
         aliasName: it.aliasName || "",
         displayItemName: it.displayItemName || it.itemName,
         category: it.category,
-        qty: Number(it.qty)
+        customerQty: it.customerQty === "" ? null : Number(it.customerQty),
+        qtyReceived: Number(it.qty),
+        qty: Number(it.qty),
+        ow: it.ow === "Yes" ? "Yes" : "No"
       }));
       const res = await onStoreEditBatch(inspectBatch.id, {
         items: payloadItems,
@@ -302,7 +317,10 @@ export default function RejectionDepartmentView({
         aliasName: it.aliasName || "",
         displayItemName: it.displayItemName || it.itemName,
         category: it.category,
-        qty: Number(it.qty)
+        customerQty: it.customerQty === "" ? null : Number(it.customerQty),
+        qtyReceived: Number(it.qty),
+        qty: Number(it.qty),
+        ow: it.ow === "Yes" ? "Yes" : "No"
       }));
       const res = await onTakeInBatch(inspectBatch.id, storeRemarks, payloadItems);
       if (!res.success) {
@@ -333,16 +351,18 @@ export default function RejectionDepartmentView({
             canonicalMap.set(key, {
               "Item Name": canon,
               "Category": r.category,
-              "Fresh Qty": 0,
-              "Damage Qty": 0,
-              "Total Taken In Qty": 0,
+              "Customer Qty": 0,
+              "Qty Received": 0,
+              "OW (Yes) Qty": 0,
+              "OW (No) Qty": 0,
               "Lots Count": 0
             });
           }
           const entry = canonicalMap.get(key);
-          entry["Fresh Qty"] += Number(r.freshQty) || 0;
-          entry["Damage Qty"] += Number(r.damageQty) || 0;
-          entry["Total Taken In Qty"] += Number(r.totalQty) || 0;
+          entry["Customer Qty"] += Number(r.customerQty) || 0;
+          entry["Qty Received"] += Number(r.qtyReceived ?? r.totalQty) || 0;
+          entry["OW (Yes) Qty"] += Number(r.owYesQty) || 0;
+          entry["OW (No) Qty"] += Number(r.owNoQty) || 0;
           entry["Lots Count"] += Number(r.lotsCount) || 0;
         }
         rows = Array.from(canonicalMap.values());
@@ -350,9 +370,10 @@ export default function RejectionDepartmentView({
         rows = itemWiseSummary.map(r => ({
           "Item Name": r.itemName,
           "Category": r.category,
-          "Fresh Qty": r.freshQty,
-          "Damage Qty": r.damageQty,
-          "Total Taken In Qty": r.totalQty,
+          "Customer Qty": r.customerQty,
+          "Qty Received": r.qtyReceived,
+          "OW (Yes) Qty": r.owYesQty,
+          "OW (No) Qty": r.owNoQty,
           "Lots Count": r.lotsCount
         }));
       }
@@ -374,8 +395,9 @@ export default function RejectionDepartmentView({
           "Open Time": b.openTime || "",
           "Item Name": isSuperAdmin ? it.itemName : (it.displayItemName || it.itemName),
           "Category": it.category,
-          "Qty": it.qty,
-          "Condition": it.condition,
+          "Customer Qty": it.customerQty ?? "",
+          "Qty Received": it.qtyReceived ?? it.qty ?? 0,
+          "OW": it.ow || "No",
           "Item Remarks": it.remarks || "",
           "Store Remarks": b.storeRemarks || "",
           "Taken In At": b.takenInAt ? new Date(b.takenInAt).toLocaleString() : ""
@@ -420,22 +442,22 @@ export default function RejectionDepartmentView({
           onClick={() => setActiveTab("summary")}
         >
           <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Store Fresh Qty</div>
-            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#10b981" }}>{stats.freshTakenIn}</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Taken-In Customer Qty</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#38bdf8" }}>{stats.totalCustomerQtyTakenIn}</div>
           </div>
-          <PackageCheck size={26} style={{ color: "#10b981", opacity: 0.85 }} />
+          <PackageCheck size={26} style={{ color: "#38bdf8", opacity: 0.85 }} />
         </div>
 
         <div
           className="metric-card glow-purple-card"
           onClick={() => setActiveTab("summary")}
-          style={{ border: "1px solid rgba(239, 68, 68, 0.35)" }}
+          style={{ border: "1px solid rgba(245, 158, 11, 0.35)" }}
         >
           <div>
-            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Store Damage Qty</div>
-            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#ef4444" }}>{stats.damageTakenIn}</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Store OW (Yes) Qty</div>
+            <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#fbbf24" }}>{stats.owYesTakenIn}</div>
           </div>
-          <Layers size={26} style={{ color: "#ef4444", opacity: 0.85 }} />
+          <Layers size={26} style={{ color: "#fbbf24", opacity: 0.85 }} />
         </div>
       </div>
 
@@ -476,20 +498,20 @@ export default function RejectionDepartmentView({
               onClick={() => setActiveTab("summary")}
               className={`btn btn-sm ${activeTab === "summary" ? "btn-primary" : "btn-secondary"}`}
             >
-              Fresh vs Damage Stock Summary
+              Item-Wise Stock Summary
             </button>
           </div>
 
           <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
             <div style={{ display: "flex", gap: "4px" }}>
-              {["all", "Fresh", "Damage"].map(c => (
+              {["all", "Yes", "No"].map(c => (
                 <button
                   key={c}
                   type="button"
-                  onClick={() => setConditionFilter(c)}
-                  className={`btn btn-sm ${conditionFilter === c ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setOwFilter(c)}
+                  className={`btn btn-sm ${owFilter === c ? "btn-primary" : "btn-secondary"}`}
                 >
-                  {c === "all" ? "All Cond." : c}
+                  {c === "all" ? "All OW" : `OW: ${c}`}
                 </button>
               ))}
             </div>
@@ -535,9 +557,10 @@ export default function RejectionDepartmentView({
                     <th>#</th>
                     <th>Item Name</th>
                     <th>Category</th>
-                    <th>Fresh Qty</th>
-                    <th>Damage Qty</th>
-                    <th>Total Taken-In Qty</th>
+                    <th>Customer Qty</th>
+                    <th>Qty Received</th>
+                    <th>OW (Yes) Qty</th>
+                    <th>OW (No) Qty</th>
                     <th>Replacement Lots</th>
                   </tr>
                 </thead>
@@ -551,9 +574,10 @@ export default function RejectionDepartmentView({
                           {row.category}
                         </span>
                       </td>
-                      <td style={{ color: "#10b981", fontWeight: 700 }}>{row.freshQty}</td>
-                      <td style={{ color: "#ef4444", fontWeight: 700 }}>{row.damageQty}</td>
-                      <td style={{ fontWeight: 800 }}>{row.totalQty}</td>
+                      <td style={{ color: "#38bdf8", fontWeight: 700 }}>{row.customerQty}</td>
+                      <td style={{ fontWeight: 800 }}>{row.qtyReceived}</td>
+                      <td style={{ color: "#fbbf24", fontWeight: 700 }}>{row.owYesQty}</td>
+                      <td style={{ color: "#10b981", fontWeight: 700 }}>{row.owNoQty}</td>
                       <td>{row.lotsCount}</td>
                     </tr>
                   ))}
@@ -581,8 +605,8 @@ export default function RejectionDepartmentView({
                   <th>Parcel Qty</th>
                   <th>Receive Date</th>
                   <th>Open Date & Time</th>
-                  <th>Items / Total Qty</th>
-                  <th>Fresh / Damage</th>
+                  <th>Items / Qty</th>
+                  <th>OW (Yes / No)</th>
                   <th>{activeTab === "pending" ? "Final Submitted At" : "Taken In At"}</th>
                   <th style={{ textAlign: "center", whiteSpace: "nowrap", width: "1%" }}>Action</th>
                 </tr>
@@ -612,15 +636,16 @@ export default function RejectionDepartmentView({
                           <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{b.openTime || ""}</div>
                         </td>
                         <td>
-                          <strong>{b.totalItemsCount}</strong> items ({b.totalQty} qty)
+                          <strong>{b.totalItemsCount}</strong> items ({b.totalQtyReceived ?? b.totalQty} recv
+                          {Number(b.totalCustomerQty) > 0 ? ` / ${b.totalCustomerQty} cust` : ""})
                         </td>
                         <td>
                           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
-                              Fresh: {b.freshQty}
+                            <span className="badge" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#fbbf24" }}>
+                              OW Yes: {b.owYesQty ?? 0}
                             </span>
-                            <span className="badge" style={{ background: "rgba(239, 68, 68, 0.16)", color: "#ef4444" }}>
-                              Damage: {b.damageQty}
+                            <span className="badge" style={{ background: "rgba(16, 185, 129, 0.16)", color: "#10b981" }}>
+                              OW No: {b.owNoQty ?? 0}
                             </span>
                           </div>
                         </td>
@@ -682,39 +707,44 @@ export default function RejectionDepartmentView({
                                   <th>#</th>
                                   <th>Item Name</th>
                                   <th>Category</th>
-                                  <th>Qty</th>
-                                  <th>Condition</th>
+                                  <th>Customer Qty</th>
+                                  <th>Qty Received</th>
+                                  <th>OW (Yes/No)</th>
                                   <th>Remarks</th>
                                 </tr>
                               </thead>
                               <tbody>
-                                {(b.items || []).map((it, idx) => (
-                                  <tr key={it.id || idx}>
-                                    <td>{idx + 1}</td>
-                                    <td style={{ fontWeight: 600 }}>
-                                      <span>{it.displayItemName || it.itemName}</span>
-                                      {isSuperAdmin && it.aliasName && (
-                                        <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                                          (DB: {it.itemName})
+                                {(b.items || []).map((it, idx) => {
+                                  const owVal = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+                                  return (
+                                    <tr key={it.id || idx}>
+                                      <td>{idx + 1}</td>
+                                      <td style={{ fontWeight: 600 }}>
+                                        <span>{it.displayItemName || it.itemName}</span>
+                                        {isSuperAdmin && it.aliasName && (
+                                          <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                            (DB: {it.itemName})
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td>{it.category}</td>
+                                      <td style={{ fontWeight: 600 }}>{it.customerQty ?? "—"}</td>
+                                      <td style={{ fontWeight: 700 }}>{it.qtyReceived ?? it.qty}</td>
+                                      <td>
+                                        <span
+                                          className="badge"
+                                          style={{
+                                            background: owVal === "Yes" ? "rgba(245, 158, 11, 0.18)" : "rgba(16, 185, 129, 0.18)",
+                                            color: owVal === "Yes" ? "#fbbf24" : "#10b981"
+                                          }}
+                                        >
+                                          {owVal}
                                         </span>
-                                      )}
-                                    </td>
-                                    <td>{it.category}</td>
-                                    <td style={{ fontWeight: 700 }}>{it.qty}</td>
-                                    <td>
-                                      <span
-                                        className="badge"
-                                        style={{
-                                          background: it.condition === "Fresh" ? "rgba(16, 185, 129, 0.18)" : "rgba(239, 68, 68, 0.18)",
-                                          color: it.condition === "Fresh" ? "#10b981" : "#ef4444"
-                                        }}
-                                      >
-                                        {it.condition}
-                                      </span>
-                                    </td>
-                                    <td>{it.remarks || "—"}</td>
-                                  </tr>
-                                ))}
+                                      </td>
+                                      <td>{it.remarks || "—"}</td>
+                                    </tr>
+                                  );
+                                })}
                               </tbody>
                             </table>
                             {b.storeRemarks && (
@@ -779,8 +809,10 @@ export default function RejectionDepartmentView({
               <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Receive Date</span><strong>{inspectBatch.receiveDate}</strong></div>
               <div><span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Open Date & Time</span><strong>{inspectBatch.openDate || "—"} {inspectBatch.openTime || ""}</strong></div>
               <div>
-                <span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Fresh / Damage</span>
-                <strong style={{ color: "#10b981" }}>{inspectSummary.fresh} Fresh</strong> / <strong style={{ color: "#ef4444" }}>{inspectSummary.dmg} Dmg</strong>
+                <span style={{ color: "var(--text-muted)", display: "block", fontSize: "0.74rem" }}>Cust / Recv / OW Yes</span>
+                <strong style={{ color: "#38bdf8" }}>{inspectSummary.custTotal} Cust</strong> /{" "}
+                <strong style={{ color: "#10b981" }}>{inspectSummary.recvTotal} Recv</strong> /{" "}
+                <strong style={{ color: "#fbbf24" }}>{inspectSummary.owYesCount} OW</strong>
               </div>
             </div>
 
@@ -796,10 +828,11 @@ export default function RejectionDepartmentView({
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th style={{ minWidth: "220px" }}>Item Name (Editable)</th>
+                    <th style={{ minWidth: "200px" }}>Item Name (Editable)</th>
                     <th>Category</th>
-                    <th style={{ width: "110px" }}>Qty (Editable)</th>
-                    <th>Condition</th>
+                    <th style={{ width: "95px" }}>Customer Qty</th>
+                    <th style={{ width: "110px" }}>Qty Received</th>
+                    <th style={{ width: "115px" }}>OW (Yes/No)</th>
                     <th>Remarks</th>
                   </tr>
                 </thead>
@@ -821,6 +854,7 @@ export default function RejectionDepartmentView({
                         />
                       </td>
                       <td>{it.category || "—"}</td>
+                      <td style={{ fontWeight: 600 }}>{it.customerQty === "" ? "—" : it.customerQty}</td>
                       <td>
                         <input
                           type="number"
@@ -833,15 +867,32 @@ export default function RejectionDepartmentView({
                         />
                       </td>
                       <td>
-                        <span
-                          className="badge"
-                          style={{
-                            background: it.condition === "Fresh" ? "rgba(16, 185, 129, 0.18)" : "rgba(239, 68, 68, 0.18)",
-                            color: it.condition === "Fresh" ? "#10b981" : "#ef4444"
-                          }}
-                        >
-                          {it.condition}
-                        </span>
+                        <div style={{ display: "flex", gap: "4px" }}>
+                          {["Yes", "No"].map(owOpt => (
+                            <button
+                              key={owOpt}
+                              type="button"
+                              onClick={() => handleUpdateInspectItemOw(idx, owOpt)}
+                              className="btn btn-sm"
+                              style={{
+                                padding: "2px 8px",
+                                fontSize: "0.73rem",
+                                fontWeight: 700,
+                                background: it.ow === owOpt
+                                  ? (owOpt === "Yes" ? "rgba(245, 158, 11, 0.22)" : "rgba(16, 185, 129, 0.2)")
+                                  : "transparent",
+                                border: it.ow === owOpt
+                                  ? (owOpt === "Yes" ? "1px solid #f59e0b" : "1px solid #10b981")
+                                  : "1px solid var(--border-glass)",
+                                color: it.ow === owOpt
+                                  ? (owOpt === "Yes" ? "#fbbf24" : "#10b981")
+                                  : "var(--text-muted)"
+                              }}
+                            >
+                              {owOpt}
+                            </button>
+                          ))}
+                        </div>
                       </td>
                       <td>{it.remarks || "—"}</td>
                     </tr>

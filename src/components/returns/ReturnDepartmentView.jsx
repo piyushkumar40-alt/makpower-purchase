@@ -2,7 +2,8 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
-  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown, Bell, Lock, ShieldCheck, Tag
+  AlertTriangle, Package, FileText, X, RefreshCw, ArrowLeft, FileDown, Bell, Lock, ShieldCheck, Tag,
+  ArrowUpToLine, ArrowDownToLine
 } from "lucide-react";
 import CustomSelect from "../CustomSelect";
 import { downloadReturnBatchPdf, getDraftPendencyInfo } from "./returnPdfExport";
@@ -56,8 +57,9 @@ function createEmptyItemDraft() {
     aliasName: "",
     displayItemName: "",
     category: "",
-    qty: "",
-    condition: "Fresh",
+    customerQty: "",
+    qtyReceived: "",
+    ow: "No",
     remarks: ""
   };
 }
@@ -140,14 +142,16 @@ export default function ReturnDepartmentView({
           aliasName: it.aliasName || "",
           displayItemName: it.displayItemName || it.itemName,
           category: it.category || "",
-          qty: Number(it.qty) || 0,
-          condition: it.condition || "Fresh",
+          customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
+          qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
+          ow: String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
           remarks: it.remarks || "",
           locked: Boolean(initialBatch.status === "submitted" && !isSuperAdmin)
         }))
       : []
   );
   const [itemInput, setItemInput] = useState(createEmptyItemDraft);
+  const [insertAtIndex, setInsertAtIndex] = useState(null);
   const [showNewPartyModal, setShowNewPartyModal] = useState(false);
   const [newPartyForm, setNewPartyForm] = useState({ name: "", city: "", state: "", phone: "" });
   const [savingNewParty, setSavingNewParty] = useState(false);
@@ -164,18 +168,20 @@ export default function ReturnDepartmentView({
   const [editingRowAliasIdx, setEditingRowAliasIdx] = useState(null);
   const [editingRowAliasValue, setEditingRowAliasValue] = useState("");
   const [selectedRowIds, setSelectedRowIds] = useState([]);
-  const [bulkQtyInput, setBulkQtyInput] = useState("");
+  const [bulkCustomerQtyInput, setBulkCustomerQtyInput] = useState("");
+  const [bulkQtyReceivedInput, setBulkQtyReceivedInput] = useState("");
   const [bulkRemarksInput, setBulkRemarksInput] = useState("");
   const lastSelectedIdxRef = useRef(null);
   const selectAllCheckboxRef = useRef(null);
   const itemSelectTriggerRef = useRef(null);
-  const qtyInputRef = useRef(null);
+  const customerQtyInputRef = useRef(null);
+  const qtyReceivedInputRef = useRef(null);
   const lastQuickAddRef = useRef({ value: "", ts: 0 });
   const prevAliasesRef = useRef(masters?.aliases || []);
-  const conditionGroupRef = useRef(null);
+  const owGroupRef = useRef(null);
   const tableCellRefs = useRef({});
   const remarksInputRef = useRef(null);
-  const [conditionFocused, setConditionFocused] = useState(false);
+  const [owFocused, setOwFocused] = useState(false);
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -299,17 +305,14 @@ export default function ReturnDepartmentView({
   }, [batchesWithPendency]);
 
   const editorTotals = useMemo(() => {
-    const freshQty = draftItems
-      .filter(i => i.condition === "Fresh")
-      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
-    const damageQty = draftItems
-      .filter(i => i.condition === "Damage")
-      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
+    const totalCustomerQty = draftItems.reduce((s, i) => s + (Number(i.customerQty) || 0), 0);
+    const totalQtyReceived = draftItems.reduce((s, i) => s + (Number(i.qtyReceived) || 0), 0);
+    const owYesCount = draftItems.filter(i => i.ow === "Yes").length;
     return {
       count: draftItems.length,
-      freshQty,
-      damageQty,
-      totalQty: freshQty + damageQty
+      totalCustomerQty,
+      totalQtyReceived,
+      owYesCount
     };
   }, [draftItems]);
 
@@ -434,8 +437,10 @@ export default function ReturnDepartmentView({
     setHeader(createEmptyHeader());
     setDraftItems([]);
     setSelectedRowIds([]);
-    setBulkQtyInput("");
+    setBulkCustomerQtyInput("");
+    setBulkQtyReceivedInput("");
     setBulkRemarksInput("");
+    setInsertAtIndex(null);
     lastSelectedIdxRef.current = null;
     setItemInput(createEmptyItemDraft());
     setFormError("");
@@ -461,15 +466,18 @@ export default function ReturnDepartmentView({
         aliasName: it.aliasName || "",
         displayItemName: it.displayItemName || it.itemName,
         category: it.category || "",
-        qty: Number(it.qty) || 0,
-        condition: it.condition || "Fresh",
+        customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
+        qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
+        ow: String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
         remarks: it.remarks || "",
         locked: lockOldItems
       }))
     );
     setItemInput(createEmptyItemDraft());
+    setInsertAtIndex(null);
     setSelectedRowIds([]);
-    setBulkQtyInput("");
+    setBulkCustomerQtyInput("");
+    setBulkQtyReceivedInput("");
     setBulkRemarksInput("");
     lastSelectedIdxRef.current = null;
     setFormError("");
@@ -533,6 +541,20 @@ export default function ReturnDepartmentView({
     }));
   };
 
+  const insertRowAtTarget = (newRow) => {
+    setDraftItems(prev => {
+      if (insertAtIndex === null || insertAtIndex < 0 || insertAtIndex > prev.length) {
+        return [...prev, newRow];
+      }
+      const next = [...prev];
+      next.splice(insertAtIndex, 0, newRow);
+      return next;
+    });
+    if (insertAtIndex !== null) {
+      setInsertAtIndex(prev => (prev === null ? null : prev + 1));
+    }
+  };
+
   const handleAddItemRow = () => {
     setFormError("");
     if (!itemInput.itemName) {
@@ -548,10 +570,17 @@ export default function ReturnDepartmentView({
     }
     const { canonicalItem, aliasName, displayItemName } = resolved;
     const resolvedCategory = String(itemInput.category || canonicalItem.category || "General").trim();
-    const qtyNum = Number(itemInput.qty);
-    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      setFormError("Item Qty must be greater than 0.");
-      setTimeout(() => qtyInputRef.current?.focus(), 10);
+    const hasCust = itemInput.customerQty !== "" && itemInput.customerQty !== null && itemInput.customerQty !== undefined;
+    const custQtyNum = hasCust ? Number(itemInput.customerQty) : "";
+    if (hasCust && (!Number.isFinite(custQtyNum) || custQtyNum < 0)) {
+      setFormError("Customer Qty cannot be negative.");
+      setTimeout(() => customerQtyInputRef.current?.focus(), 10);
+      return false;
+    }
+    const qtyRecvNum = Number(itemInput.qtyReceived);
+    if (!Number.isFinite(qtyRecvNum) || qtyRecvNum <= 0) {
+      setFormError("Qty Received must be greater than 0.");
+      setTimeout(() => qtyReceivedInputRef.current?.focus(), 10);
       return false;
     }
     const newRow = {
@@ -560,11 +589,12 @@ export default function ReturnDepartmentView({
       aliasName,
       displayItemName,
       category: resolvedCategory,
-      qty: qtyNum,
-      condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+      customerQty: custQtyNum,
+      qtyReceived: qtyRecvNum,
+      ow: itemInput.ow === "Yes" ? "Yes" : "No",
       remarks: String(itemInput.remarks || "").trim()
     };
-    setDraftItems(prev => [...prev, newRow]);
+    insertRowAtTarget(newRow);
     setItemInput(createEmptyItemDraft());
     return true;
   };
@@ -651,19 +681,22 @@ export default function ReturnDepartmentView({
     }
     const { canonicalItem, aliasName, displayItemName } = resolved;
     const resolvedCategory = String(canonicalItem.category || "General").trim();
-    const typedQty = Number(itemInput.qty);
-    const initialQty = itemInput.qty !== "" && Number.isFinite(typedQty) && typedQty > 0 ? typedQty : "";
+    const typedCust = Number(itemInput.customerQty);
+    const initialCust = itemInput.customerQty !== "" && Number.isFinite(typedCust) && typedCust >= 0 ? typedCust : "";
+    const typedRecv = Number(itemInput.qtyReceived);
+    const initialRecv = itemInput.qtyReceived !== "" && Number.isFinite(typedRecv) && typedRecv > 0 ? typedRecv : "";
     const newRow = {
       id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       itemName: canonicalItem.name,
       aliasName,
       displayItemName,
       category: resolvedCategory,
-      qty: initialQty,
-      condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+      customerQty: initialCust,
+      qtyReceived: initialRecv,
+      ow: itemInput.ow === "Yes" ? "Yes" : "No",
       remarks: String(itemInput.remarks || "").trim()
     };
-    setDraftItems(prev => [...prev, newRow]);
+    insertRowAtTarget(newRow);
     setItemInput(createEmptyItemDraft());
     setTimeout(() => itemSelectTriggerRef.current?.focus(), 20);
   };
@@ -715,7 +748,7 @@ export default function ReturnDepartmentView({
           category: matchedItem ? (matchedItem.category || "") : prev.category
         }));
         setShowNewItemModal(false);
-        setTimeout(() => qtyInputRef.current?.focus(), 20);
+        setTimeout(() => customerQtyInputRef.current?.focus(), 20);
       }
     } finally {
       setSavingAliasModal(false);
@@ -893,6 +926,71 @@ export default function ReturnDepartmentView({
     );
   };
 
+  const handleUpdateDraftItemSelection = (index, selectedVal) => {
+    const cleanVal = String(selectedVal || "").trim();
+    if (!cleanVal) return;
+    const matchedAlias = aliasLookup.get(cleanVal.toLowerCase());
+    if (matchedAlias) {
+      const canonical = itemsLookup.get(String(matchedAlias.canonicalItemName || "").toLowerCase());
+      const canonName = canonical ? canonical.name : matchedAlias.canonicalItemName;
+      const disp = formatAliasDisplayName(matchedAlias.aliasName, canonName);
+      const cat = canonical ? (canonical.category || "") : (matchedAlias.category || "");
+      setDraftItems(prev =>
+        prev.map((row, i) =>
+          i === index && !row.locked
+            ? {
+                ...row,
+                itemName: canonName,
+                aliasName: matchedAlias.aliasName || "",
+                displayItemName: disp,
+                category: cat || row.category || "General"
+              }
+            : row
+        )
+      );
+      return;
+    }
+    const matched = itemsLookup.get(cleanVal.toLowerCase());
+    setDraftItems(prev =>
+      prev.map((row, i) =>
+        i === index && !row.locked
+          ? {
+              ...row,
+              itemName: matched ? matched.name : cleanVal,
+              aliasName: "",
+              displayItemName: matched ? matched.name : cleanVal,
+              category: matched ? (matched.category || "General") : (row.category || "General")
+            }
+          : row
+      )
+    );
+  };
+
+  const handleInsertBlankRowAt = (targetIdx) => {
+    const newId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const safeIdx = Math.max(0, Math.min(targetIdx, draftItems.length));
+    const blankRow = {
+      id: newId,
+      itemName: "",
+      aliasName: "",
+      displayItemName: "",
+      category: "",
+      customerQty: "",
+      qtyReceived: "",
+      ow: "No",
+      remarks: "",
+      locked: false
+    };
+    setDraftItems(prev => {
+      const next = [...prev];
+      next.splice(safeIdx, 0, blankRow);
+      return next;
+    });
+    setTimeout(() => {
+      tableCellRefs.current[`${safeIdx}:itemName`]?.focus();
+    }, 30);
+  };
+
   const handleRemoveDraftItem = (index) => {
     const target = draftItems[index];
     if (!target || target.locked) return;
@@ -940,7 +1038,7 @@ export default function ReturnDepartmentView({
     lastSelectedIdxRef.current = null;
   };
 
-  const handleFillDownSelected = (fields = ["qty", "condition", "remarks"]) => {
+  const handleFillDownSelected = (fields = ["customerQty", "qtyReceived", "ow", "remarks"]) => {
     if (selectedIdSet.size < 2) return;
     const firstSelectedRow = draftItems.find(r => !r.locked && selectedIdSet.has(r.id));
     if (!firstSelectedRow) return;
@@ -969,11 +1067,11 @@ export default function ReturnDepartmentView({
         }
       }
       if (nextIdx !== -1) {
-        if (field === "condition") {
-          const targetCond = subKey || draftItems[nextIdx]?.condition || "Fresh";
+        if (field === "ow") {
+          const targetOw = subKey || draftItems[nextIdx]?.ow || "No";
           const targetEl =
-            tableCellRefs.current[`${nextIdx}:condition:${targetCond}`] ||
-            tableCellRefs.current[`${nextIdx}:condition:Fresh`];
+            tableCellRefs.current[`${nextIdx}:ow:${targetOw}`] ||
+            tableCellRefs.current[`${nextIdx}:ow:No`];
           targetEl?.focus();
         } else {
           const targetEl = tableCellRefs.current[`${nextIdx}:${field}`];
@@ -1026,19 +1124,26 @@ export default function ReturnDepartmentView({
   };
 
   const buildCurrentPreviewBatch = () => {
-    let itemsToPreview = [...draftItems];
-    if (itemInput.itemName && Number(itemInput.qty) > 0) {
+    let itemsToPreview = [...draftItems].filter(r => Boolean(r.itemName));
+    if (itemInput.itemName && (Number(itemInput.qtyReceived) > 0 || Number(itemInput.customerQty) > 0)) {
       const resolved = resolveSelectedItemInput(itemInput.displayItemName || itemInput.itemName, itemInput.aliasName);
       if (resolved) {
-        itemsToPreview.push({
+        const pendingRow = {
           itemName: resolved.canonicalItem.name,
           aliasName: resolved.aliasName,
           displayItemName: resolved.displayItemName,
           category: String(itemInput.category || resolved.canonicalItem.category || "").trim(),
-          qty: Number(itemInput.qty),
-          condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+          customerQty: itemInput.customerQty === "" ? null : Number(itemInput.customerQty),
+          qtyReceived: Number(itemInput.qtyReceived) || 0,
+          qty: Number(itemInput.qtyReceived) || 0,
+          ow: itemInput.ow === "Yes" ? "Yes" : "No",
           remarks: String(itemInput.remarks || "").trim()
-        });
+        };
+        if (insertAtIndex !== null && insertAtIndex >= 0 && insertAtIndex <= itemsToPreview.length) {
+          itemsToPreview.splice(insertAtIndex, 0, pendingRow);
+        } else {
+          itemsToPreview.push(pendingRow);
+        }
       }
     }
     return {
@@ -1062,7 +1167,7 @@ export default function ReturnDepartmentView({
     }
 
     let itemsToSave = [...draftItems];
-    if (itemInput.itemName && Number(itemInput.qty) > 0) {
+    if (itemInput.itemName && (Number(itemInput.qtyReceived) > 0 || Number(itemInput.customerQty) > 0)) {
       const resolved = resolveSelectedItemInput(itemInput.displayItemName || itemInput.itemName, itemInput.aliasName);
       if (resolved) {
         const resolvedCat = String(itemInput.category || resolved.canonicalItem.category || "").trim();
@@ -1070,17 +1175,30 @@ export default function ReturnDepartmentView({
           setFormError(`Select a Category for "${resolved.displayItemName}".`);
           return;
         }
-        itemsToSave.push({
+        const pendingRow = {
           id: `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           itemName: resolved.canonicalItem.name,
           aliasName: resolved.aliasName,
           displayItemName: resolved.displayItemName,
           category: resolvedCat,
-          qty: Number(itemInput.qty),
-          condition: itemInput.condition === "Damage" ? "Damage" : "Fresh",
+          customerQty: itemInput.customerQty === "" ? "" : Number(itemInput.customerQty),
+          qtyReceived: Number(itemInput.qtyReceived) || 0,
+          ow: itemInput.ow === "Yes" ? "Yes" : "No",
           remarks: String(itemInput.remarks || "").trim()
-        });
+        };
+        if (insertAtIndex !== null && insertAtIndex >= 0 && insertAtIndex <= itemsToSave.length) {
+          itemsToSave.splice(insertAtIndex, 0, pendingRow);
+        } else {
+          itemsToSave.push(pendingRow);
+        }
       }
+    }
+
+    const blankRowIdx = itemsToSave.findIndex(r => !String(r.itemName || "").trim());
+    if (blankRowIdx !== -1) {
+      setFormError(`Row ${blankRowIdx + 1}: Select an FG Item Name or remove the empty row before saving.`);
+      setTimeout(() => tableCellRefs.current[`${blankRowIdx}:itemName`]?.focus(), 10);
+      return;
     }
 
     if (actionMode === "submit") {
@@ -1088,10 +1206,11 @@ export default function ReturnDepartmentView({
         setFormError("Add at least one opened item before Final Submit to Rejection Store.");
         return;
       }
-      const missingQtyIdx = itemsToSave.findIndex(r => !(Number(r.qty) > 0));
+      const missingQtyIdx = itemsToSave.findIndex(r => !(Number(r.qtyReceived) > 0));
       if (missingQtyIdx !== -1) {
         const badRow = itemsToSave[missingQtyIdx];
-        setFormError(`Row ${missingQtyIdx + 1} (${badRow.displayItemName || badRow.itemName}): Enter Qty (> 0) before Final Submit.`);
+        setFormError(`Row ${missingQtyIdx + 1} (${badRow.displayItemName || badRow.itemName}): Enter Qty Received (> 0) before Final Submit.`);
+        setTimeout(() => tableCellRefs.current[`${missingQtyIdx}:qtyReceived`]?.focus(), 10);
         return;
       }
     }
@@ -1108,16 +1227,22 @@ export default function ReturnDepartmentView({
           receiveDate: header.receiveDate,
           openDate: header.openDate,
           openTime: header.openTime,
-          items: itemsToSave.map(r => ({
-            id: String(r.id || "").startsWith("tmp-") ? undefined : r.id,
-            itemName: r.itemName,
-            aliasName: r.aliasName || "",
-            displayItemName: r.displayItemName || r.itemName,
-            category: r.category,
-            qty: r.qty === "" || r.qty === null || r.qty === undefined ? 0 : Number(r.qty),
-            condition: r.condition,
-            remarks: r.remarks
-          }))
+          items: itemsToSave.map(r => {
+            const qtyRecv = r.qtyReceived === "" || r.qtyReceived === null || r.qtyReceived === undefined ? 0 : Number(r.qtyReceived);
+            const custQty = r.customerQty === "" || r.customerQty === null || r.customerQty === undefined ? null : Number(r.customerQty);
+            return {
+              id: String(r.id || "").startsWith("tmp-") ? undefined : r.id,
+              itemName: r.itemName,
+              aliasName: r.aliasName || "",
+              displayItemName: r.displayItemName || r.itemName,
+              category: r.category,
+              customerQty: custQty,
+              qtyReceived: qtyRecv,
+              qty: qtyRecv,
+              ow: r.ow === "Yes" ? "Yes" : "No",
+              remarks: r.remarks
+            };
+          })
         }
       });
       if (!res.success) {
@@ -1149,13 +1274,15 @@ export default function ReturnDepartmentView({
               aliasName: it.aliasName || "",
               displayItemName: it.displayItemName || it.itemName,
               category: it.category,
-              qty: Number(it.qty),
-              condition: it.condition,
+              customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
+              qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
+              ow: String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
               remarks: it.remarks || "",
               locked: lockOldItems
             }))
           );
           setItemInput(createEmptyItemDraft());
+          setInsertAtIndex(null);
           setSelectedRowIds([]);
         }
       }
@@ -1204,8 +1331,9 @@ export default function ReturnDepartmentView({
           "5-Day Pendency": pendencyText,
           "Item Name": "-",
           "Category": "-",
-          "Item Qty": 0,
-          "Condition": "-",
+          "Customer Qty": 0,
+          "Qty Received": 0,
+          "OW": "-",
           "Remarks": ""
         });
       } else {
@@ -1221,8 +1349,9 @@ export default function ReturnDepartmentView({
             "5-Day Pendency": pendencyText,
             "Item Name": isSuperAdmin ? it.itemName : (it.displayItemName || it.itemName),
             "Category": it.category,
-            "Item Qty": it.qty,
-            "Condition": it.condition,
+            "Customer Qty": it.customerQty ?? "",
+            "Qty Received": it.qtyReceived ?? it.qty ?? 0,
+            "OW": it.ow || "No",
             "Remarks": it.remarks || ""
           });
         }
@@ -1265,14 +1394,18 @@ export default function ReturnDepartmentView({
           <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
             <div><strong>Replacement No:</strong> {confirmSubmitModal.batch.replacementNo}</div>
             <div><strong>Party:</strong> {confirmSubmitModal.batch.partyName}</div>
-            <div><strong>Items:</strong> {confirmSubmitModal.batch.totalItemsCount} ({confirmSubmitModal.batch.freshQty} Fresh, {confirmSubmitModal.batch.damageQty} Damage)</div>
+            <div>
+              <strong>Items:</strong> {confirmSubmitModal.batch.totalItemsCount} ({confirmSubmitModal.batch.totalQtyReceived ?? confirmSubmitModal.batch.totalQty} Qty Received
+              {Number(confirmSubmitModal.batch.totalCustomerQty) > 0 ? `, ${confirmSubmitModal.batch.totalCustomerQty} Customer Qty` : ""}
+              {Number(confirmSubmitModal.batch.owYesCount) > 0 ? `, ${confirmSubmitModal.batch.owYesCount} OW Yes` : ""})
+            </div>
           </div>
         )}
         {confirmSubmitModal.mode === "editor" && (
           <div style={{ padding: "12px", borderRadius: "10px", background: "rgba(255,255,255,0.03)", border: "1px solid var(--border-glass)", fontSize: "0.86rem", marginBottom: "16px" }}>
             <div><strong>Replacement No:</strong> {header.replacementNo}</div>
             <div><strong>Party:</strong> {header.partyName}</div>
-            <div><strong>Items:</strong> {editorTotals.count + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0)}</div>
+            <div><strong>Items:</strong> {editorTotals.count + (itemInput.itemName && (Number(itemInput.qtyReceived) > 0 || Number(itemInput.customerQty) > 0) ? 1 : 0)}</div>
           </div>
         )}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
@@ -1835,7 +1968,7 @@ export default function ReturnDepartmentView({
                         </button>
                       )}
                       <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
-                        Tip: Use <strong>Ctrl + D</strong> in Qty, Condition, or Remarks to fill down
+                        Tip: Use <strong>Ctrl + D</strong> in Customer Qty, Qty Received, OW, or Remarks to fill down
                       </span>
                     </div>
 
@@ -1844,27 +1977,54 @@ export default function ReturnDepartmentView({
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                           <input
                             type="number"
-                            min="0.01"
+                            min="0"
                             step="any"
                             className="form-control form-control-sm"
-                            placeholder="Bulk Qty"
-                            value={bulkQtyInput}
-                            onChange={e => setBulkQtyInput(e.target.value)}
-                            style={{ width: "86px" }}
+                            placeholder="Bulk Cust Qty"
+                            value={bulkCustomerQtyInput}
+                            onChange={e => setBulkCustomerQtyInput(e.target.value)}
+                            style={{ width: "100px" }}
                           />
                           <button
                             type="button"
                             className="btn btn-sm btn-secondary"
                             onClick={() => {
-                              const n = Number(bulkQtyInput);
-                              if (Number.isFinite(n) && n > 0) {
-                                handleBulkApplyField("qty", n);
-                                setBulkQtyInput("");
+                              const n = Number(bulkCustomerQtyInput);
+                              if (bulkCustomerQtyInput !== "" && Number.isFinite(n) && n >= 0) {
+                                handleBulkApplyField("customerQty", n);
+                                setBulkCustomerQtyInput("");
                               }
                             }}
                             style={{ padding: "4px 8px", fontSize: "0.75rem" }}
                           >
-                            Apply Qty
+                            Apply Cust
+                          </button>
+                        </div>
+
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            className="form-control form-control-sm"
+                            placeholder="Bulk Recv Qty"
+                            value={bulkQtyReceivedInput}
+                            onChange={e => setBulkQtyReceivedInput(e.target.value)}
+                            style={{ width: "102px" }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => {
+                              const n = Number(bulkQtyReceivedInput);
+                              if (Number.isFinite(n) && n > 0) {
+                                handleBulkApplyField("qtyReceived", n);
+                                setBulkQtyReceivedInput("");
+                              }
+                            }}
+                            style={{ padding: "4px 8px", fontSize: "0.75rem" }}
+                          >
+                            Apply Recv
                           </button>
                         </div>
 
@@ -1872,7 +2032,22 @@ export default function ReturnDepartmentView({
                           <button
                             type="button"
                             className="btn btn-sm"
-                            onClick={() => handleBulkApplyField("condition", "Fresh")}
+                            onClick={() => handleBulkApplyField("ow", "Yes")}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              background: "rgba(245, 158, 11, 0.16)",
+                              border: "1px solid #f59e0b",
+                              color: "#fbbf24"
+                            }}
+                          >
+                            Set OW: Yes
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => handleBulkApplyField("ow", "No")}
                             style={{
                               padding: "4px 8px",
                               fontSize: "0.75rem",
@@ -1882,22 +2057,7 @@ export default function ReturnDepartmentView({
                               color: "#10b981"
                             }}
                           >
-                            Set Fresh
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleBulkApplyField("condition", "Damage")}
-                            style={{
-                              padding: "4px 8px",
-                              fontSize: "0.75rem",
-                              fontWeight: 700,
-                              background: "rgba(239, 68, 68, 0.16)",
-                              border: "1px solid #ef4444",
-                              color: "#ef4444"
-                            }}
-                          >
-                            Set Damage
+                            Set OW: No
                           </button>
                         </div>
 
@@ -1927,8 +2087,8 @@ export default function ReturnDepartmentView({
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
-                            onClick={() => handleFillDownSelected(["qty", "condition", "remarks"])}
-                            title="Copy Qty, Condition, and Remarks from first selected row down to all selected rows (Ctrl+D)"
+                            onClick={() => handleFillDownSelected(["customerQty", "qtyReceived", "ow", "remarks"])}
+                            title="Copy Customer Qty, Qty Received, OW, and Remarks from first selected row down to all selected rows (Ctrl+D)"
                             style={{ padding: "4px 10px", fontSize: "0.75rem", fontWeight: 700 }}
                           >
                             Fill Down (Ctrl+D)
@@ -1953,7 +2113,7 @@ export default function ReturnDepartmentView({
                     onKeyDown={e => {
                       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selectedIdSet.size >= 2) {
                         e.preventDefault();
-                        handleFillDownSelected(["qty", "condition", "remarks"]);
+                        handleFillDownSelected(["customerQty", "qtyReceived", "ow", "remarks"]);
                       }
                     }}
                   >
@@ -1970,18 +2130,20 @@ export default function ReturnDepartmentView({
                             />
                           </th>
                           <th>#</th>
-                          <th>Item Name</th>
+                          <th style={{ minWidth: "230px" }}>Item Name</th>
                           <th>Category</th>
-                          <th style={{ width: "120px" }}>Qty</th>
-                          <th style={{ width: "165px" }}>Condition</th>
-                          <th>Remarks</th>
-                          <th style={{ width: "60px", textAlign: "center" }}>Remove</th>
+                          <th style={{ width: "115px" }}>Customer Qty</th>
+                          <th style={{ width: "115px" }}>Qty Received</th>
+                          <th style={{ width: "130px" }}>OW (Yes/No)</th>
+                          <th style={{ minWidth: "140px" }}>Remarks</th>
+                          <th style={{ width: "120px", textAlign: "center" }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
                         {draftItems.map((row, idx) => {
                           const isSelected = selectedIdSet.has(row.id);
                           const isLocked = Boolean(row.locked);
+                          const canInsertAround = !isPostSubmitAppendMode;
                           return (
                             <tr
                               key={row.id || idx}
@@ -2041,29 +2203,69 @@ export default function ReturnDepartmentView({
                                       Cancel
                                     </button>
                                   </div>
+                                ) : isLocked ? (
+                                  <div>
+                                    <div>{row.displayItemName || row.itemName}</div>
+                                    {row.aliasName && (
+                                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                        DB Item: {row.itemName}
+                                      </div>
+                                    )}
+                                  </div>
                                 ) : (
-                                  <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                    <div>
-                                      <div>{row.displayItemName || row.itemName}</div>
-                                      {row.aliasName && (
-                                        <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                                          DB Item: {row.itemName}
-                                        </div>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                      <div style={{ flex: 1, minWidth: "170px" }}>
+                                        <CustomSelect
+                                          triggerRef={el => {
+                                            tableCellRefs.current[`${idx}:itemName`] = el;
+                                          }}
+                                          value={row.displayItemName || row.itemName}
+                                          onChange={val => handleUpdateDraftItemSelection(idx, val)}
+                                          options={itemOptions}
+                                          placeholder="Select FG Item..."
+                                          searchable={true}
+                                          clearable={false}
+                                          portal={true}
+                                          size="sm"
+                                          displayCustomValue={true}
+                                          openOnType={true}
+                                          selectOnTab={true}
+                                          onSelectComplete={() => {
+                                            setTimeout(() => {
+                                              const el = tableCellRefs.current[`${idx}:customerQty`];
+                                              el?.focus();
+                                              el?.select?.();
+                                            }, 15);
+                                          }}
+                                          onTabNext={() => {
+                                            setTimeout(() => {
+                                              const el = tableCellRefs.current[`${idx}:customerQty`];
+                                              el?.focus();
+                                              el?.select?.();
+                                            }, 15);
+                                          }}
+                                        />
+                                      </div>
+                                      {row.itemName && (
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm btn-secondary"
+                                          onClick={() => {
+                                            setEditingRowAliasIdx(idx);
+                                            setEditingRowAliasValue(row.aliasName || "");
+                                          }}
+                                          title={`Add or edit different name for ${row.itemName}`}
+                                          style={{ padding: "2px 6px", fontSize: "0.68rem", opacity: 0.9, whiteSpace: "nowrap" }}
+                                        >
+                                          <Tag size={10} /> {row.aliasName ? "Alias" : "+ Alias"}
+                                        </button>
                                       )}
                                     </div>
-                                    {!isLocked && (
-                                      <button
-                                        type="button"
-                                        className="btn btn-sm btn-secondary"
-                                        onClick={() => {
-                                          setEditingRowAliasIdx(idx);
-                                          setEditingRowAliasValue(row.aliasName || "");
-                                        }}
-                                        title={`Add or edit different name for ${row.itemName}`}
-                                        style={{ padding: "1px 6px", fontSize: "0.68rem", opacity: 0.85 }}
-                                      >
-                                        <Tag size={10} /> {row.aliasName ? "Edit Name" : "+ Alias"}
-                                      </button>
+                                    {row.aliasName && (
+                                      <div style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>
+                                        DB Item: {row.itemName}
+                                      </div>
                                     )}
                                   </div>
                                 )}
@@ -2076,62 +2278,79 @@ export default function ReturnDepartmentView({
                               <td>
                                 <input
                                   ref={el => {
-                                    tableCellRefs.current[`${idx}:qty`] = el;
+                                    tableCellRefs.current[`${idx}:customerQty`] = el;
+                                  }}
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  className="form-control form-control-sm"
+                                  placeholder="Cust Qty"
+                                  value={row.customerQty === null || row.customerQty === undefined ? "" : row.customerQty}
+                                  disabled={isLocked}
+                                  onChange={e => handleUpdateDraftItemField(idx, "customerQty", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "customerQty")}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Customer Qty row • Ctrl+D = Fill down"}
+                                />
+                              </td>
+                              <td>
+                                <input
+                                  ref={el => {
+                                    tableCellRefs.current[`${idx}:qtyReceived`] = el;
                                   }}
                                   type="number"
                                   min="0.01"
                                   step="any"
                                   className="form-control form-control-sm"
-                                  placeholder="Qty"
-                                  value={row.qty === 0 ? "" : row.qty}
+                                  placeholder="Qty Recv"
+                                  value={row.qtyReceived === 0 || row.qtyReceived === "" ? "" : row.qtyReceived}
                                   disabled={isLocked}
-                                  onChange={e => handleUpdateDraftItemField(idx, "qty", e.target.value)}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "qty")}
+                                  onChange={e => handleUpdateDraftItemField(idx, "qtyReceived", e.target.value)}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "qtyReceived")}
                                   style={
-                                    !isLocked && !(Number(row.qty) > 0)
+                                    !isLocked && !(Number(row.qtyReceived) > 0)
                                       ? { borderColor: "#f59e0b", boxShadow: "0 0 0 1px rgba(245, 158, 11, 0.3)" }
                                       : undefined
                                   }
-                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Qty row • Ctrl+D = Fill down"}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Qty Received row • Ctrl+D = Fill down"}
                                 />
                               </td>
                               <td>
                                 <div
                                   style={{ display: "flex", gap: "4px" }}
-                                  onKeyDown={e => handleCellCtrlD(e, idx, "condition", row.condition)}
-                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next Condition row • Ctrl+D = Fill down"}
+                                  onKeyDown={e => handleCellCtrlD(e, idx, "ow", row.ow)}
+                                  title={isLocked ? "Locked after Final Submit" : "Enter = Next OW row • Ctrl+D = Fill down"}
                                 >
-                                  {["Fresh", "Damage"].map(cond => (
+                                  {["Yes", "No"].map(owOpt => (
                                     <button
-                                      key={cond}
+                                      key={owOpt}
                                       ref={el => {
-                                        tableCellRefs.current[`${idx}:condition:${cond}`] = el;
+                                        tableCellRefs.current[`${idx}:ow:${owOpt}`] = el;
                                       }}
                                       type="button"
                                       disabled={isLocked}
                                       onClick={e => {
                                         e.currentTarget.focus();
-                                        handleUpdateDraftItemField(idx, "condition", cond);
+                                        handleUpdateDraftItemField(idx, "ow", owOpt);
                                       }}
-                                      onKeyDown={e => handleCellCtrlD(e, idx, "condition", cond)}
+                                      onKeyDown={e => handleCellCtrlD(e, idx, "ow", owOpt)}
                                       className="btn btn-sm"
                                       style={{
-                                        padding: "3px 8px",
+                                        padding: "3px 10px",
                                         fontSize: "0.75rem",
                                         fontWeight: 700,
-                                        opacity: isLocked && row.condition !== cond ? 0.45 : 1,
-                                        background: row.condition === cond
-                                          ? (cond === "Fresh" ? "rgba(16, 185, 129, 0.2)" : "rgba(239, 68, 68, 0.2)")
+                                        opacity: isLocked && row.ow !== owOpt ? 0.45 : 1,
+                                        background: row.ow === owOpt
+                                          ? (owOpt === "Yes" ? "rgba(245, 158, 11, 0.22)" : "rgba(16, 185, 129, 0.2)")
                                           : "transparent",
-                                        border: row.condition === cond
-                                          ? (cond === "Fresh" ? "1px solid #10b981" : "1px solid #ef4444")
+                                        border: row.ow === owOpt
+                                          ? (owOpt === "Yes" ? "1px solid #f59e0b" : "1px solid #10b981")
                                           : "1px solid var(--border-glass)",
-                                        color: row.condition === cond
-                                          ? (cond === "Fresh" ? "#10b981" : "#ef4444")
+                                        color: row.ow === owOpt
+                                          ? (owOpt === "Yes" ? "#fbbf24" : "#10b981")
                                           : "var(--text-muted)"
                                       }}
                                     >
-                                      {cond}
+                                      {owOpt}
                                     </button>
                                   ))}
                                 </div>
@@ -2151,21 +2370,45 @@ export default function ReturnDepartmentView({
                                   title={isLocked ? "Locked after Final Submit" : "Enter = Next Remarks row • Ctrl+D = Fill down"}
                                 />
                               </td>
-                              <td style={{ textAlign: "center" }}>
+                              <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
                                 {isLocked ? (
                                   <span className="badge" style={{ background: "rgba(148, 163, 184, 0.14)", color: "var(--text-muted)", fontSize: "0.7rem" }}>
                                     <Lock size={11} />
                                   </span>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-secondary"
-                                    onClick={() => handleRemoveDraftItem(idx)}
-                                    title="Remove item"
-                                    style={{ color: "#ef4444", padding: "4px 8px" }}
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
+                                  <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    {canInsertAround && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm btn-secondary"
+                                          onClick={() => handleInsertBlankRowAt(idx)}
+                                          title={`Insert new item above Row #${idx + 1}`}
+                                          style={{ color: "#38bdf8", padding: "4px 6px" }}
+                                        >
+                                          <ArrowUpToLine size={13} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm btn-secondary"
+                                          onClick={() => handleInsertBlankRowAt(idx + 1)}
+                                          title={`Insert new item below Row #${idx + 1}`}
+                                          style={{ color: "#38bdf8", padding: "4px 6px" }}
+                                        >
+                                          <ArrowDownToLine size={13} />
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-secondary"
+                                      onClick={() => handleRemoveDraftItem(idx)}
+                                      title="Remove item"
+                                      style={{ color: "#ef4444", padding: "4px 7px" }}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </div>
                                 )}
                               </td>
                             </tr>
@@ -2177,7 +2420,44 @@ export default function ReturnDepartmentView({
                 </div>
               )}
 
-              <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 0.8fr 1.1fr 1.5fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
+              {!isPostSubmitAppendMode && draftItems.length > 0 && (
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px", padding: "8px 12px", borderRadius: "8px", background: "rgba(56, 189, 248, 0.06)", border: "1px solid var(--border-glass)", fontSize: "0.8rem" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 700, color: "var(--text-muted)" }}>Insert Position for Add Bar:</span>
+                    <select
+                      className="form-control form-control-sm"
+                      value={insertAtIndex === null ? "end" : String(insertAtIndex)}
+                      onChange={e => setInsertAtIndex(e.target.value === "end" ? null : Number(e.target.value))}
+                      style={{ width: "auto", minWidth: "180px", height: "30px", padding: "2px 8px", fontSize: "0.78rem" }}
+                    >
+                      <option value="end">At End (Row #{draftItems.length + 1})</option>
+                      <option value="0">At Top (Before Row #1)</option>
+                      {draftItems.map((r, i) => (
+                        <option key={r.id || i} value={String(i + 1)}>
+                          After Row #{i + 1} ({(r.displayItemName || r.itemName || "Blank").slice(0, 24)})
+                        </option>
+                      ))}
+                    </select>
+                    {insertAtIndex !== null && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => setInsertAtIndex(null)}
+                        style={{ padding: "2px 8px", fontSize: "0.73rem" }}
+                      >
+                        Reset to End
+                      </button>
+                    )}
+                  </div>
+                  <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
+                    Tip: You can also edit any existing item directly in the table above or click{" "}
+                    <ArrowUpToLine size={11} style={{ verticalAlign: "middle", color: "#38bdf8" }} /> /{" "}
+                    <ArrowDownToLine size={11} style={{ verticalAlign: "middle", color: "#38bdf8" }} /> to insert in between.
+                  </span>
+                </div>
+              )}
+
+              <div style={{ display: "grid", gridTemplateColumns: "1.9fr 0.95fr 0.78fr 0.78fr 0.95fr 1.3fr auto", gap: "10px", alignItems: "end" }} className="return-item-builder-grid">
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px", gap: "6px" }}>
                     <label className="form-label" style={{ marginBottom: 0 }}>FG Item Name *</label>
@@ -2212,7 +2492,7 @@ export default function ReturnDepartmentView({
                     value={itemInput.displayItemName || itemInput.itemName}
                     onChange={handleSelectItemName}
                     options={itemOptions}
-                    placeholder={itemOptions.length ? "Enter = Add without Qty • Tab = Qty" : "No FG items in DB"}
+                    placeholder={itemOptions.length ? "Enter = Add without Qty • Tab = Cust Qty" : "No FG items in DB"}
                     searchable={true}
                     clearable={true}
                     portal={true}
@@ -2226,14 +2506,14 @@ export default function ReturnDepartmentView({
                         return;
                       }
                       setTimeout(() => {
-                        qtyInputRef.current?.focus();
-                        qtyInputRef.current?.select?.();
+                        customerQtyInputRef.current?.focus();
+                        customerQtyInputRef.current?.select?.();
                       }, 15);
                     }}
                     onTabNext={() => {
                       setTimeout(() => {
-                        qtyInputRef.current?.focus();
-                        qtyInputRef.current?.select?.();
+                        customerQtyInputRef.current?.focus();
+                        customerQtyInputRef.current?.select?.();
                       }, 15);
                     }}
                   />
@@ -2253,17 +2533,40 @@ export default function ReturnDepartmentView({
                 </div>
 
                 <div>
-                  <label className="form-label">Qty *</label>
+                  <label className="form-label">Customer Qty</label>
                   <input
-                    ref={qtyInputRef}
+                    ref={customerQtyInputRef}
+                    type="number"
+                    min="0"
+                    step="any"
+                    className="form-control"
+                    style={FORM_FIELD_STYLE}
+                    placeholder="Cust Qty"
+                    value={itemInput.customerQty}
+                    onChange={e => setItemInput(prev => ({ ...prev, customerQty: e.target.value }))}
+                    onKeyDown={e => {
+                      if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
+                        e.preventDefault();
+                        qtyReceivedInputRef.current?.focus();
+                        qtyReceivedInputRef.current?.select?.();
+                      }
+                    }}
+                    title="Enter or Tab = Qty Received"
+                  />
+                </div>
+
+                <div>
+                  <label className="form-label">Qty Received *</label>
+                  <input
+                    ref={qtyReceivedInputRef}
                     type="number"
                     min="0.01"
                     step="any"
                     className="form-control"
                     style={FORM_FIELD_STYLE}
-                    placeholder="Qty"
-                    value={itemInput.qty}
-                    onChange={e => setItemInput(prev => ({ ...prev, qty: e.target.value }))}
+                    placeholder="Qty Recv"
+                    value={itemInput.qtyReceived}
+                    onChange={e => setItemInput(prev => ({ ...prev, qtyReceived: e.target.value }))}
                     onKeyDown={e => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -2272,39 +2575,39 @@ export default function ReturnDepartmentView({
                         }
                       } else if (e.key === "Tab" && !e.shiftKey) {
                         e.preventDefault();
-                        conditionGroupRef.current?.focus();
+                        owGroupRef.current?.focus();
                       }
                     }}
-                    title="Enter = Add Item • Tab = Item Condition"
+                    title="Enter = Add Item • Tab = OW (Yes/No)"
                   />
                 </div>
 
                 <div>
-                  <label className="form-label">Item Condition *</label>
+                  <label className="form-label">OW (Yes/No) *</label>
                   <div
-                    ref={conditionGroupRef}
+                    ref={owGroupRef}
                     tabIndex={0}
                     role="radiogroup"
-                    aria-label="Item Condition"
-                    onFocus={() => setConditionFocused(true)}
-                    onBlur={() => setConditionFocused(false)}
+                    aria-label="OW (Yes/No)"
+                    onFocus={() => setOwFocused(true)}
+                    onBlur={() => setOwFocused(false)}
                     onKeyDown={e => {
                       const k = e.key.toLowerCase();
-                      if (e.key === "ArrowLeft" || k === "f") {
+                      if (e.key === "ArrowLeft" || k === "y") {
                         e.preventDefault();
-                        setItemInput(prev => ({ ...prev, condition: "Fresh" }));
-                      } else if (e.key === "ArrowRight" || k === "d") {
+                        setItemInput(prev => ({ ...prev, ow: "Yes" }));
+                      } else if (e.key === "ArrowRight" || k === "n") {
                         e.preventDefault();
-                        setItemInput(prev => ({ ...prev, condition: "Damage" }));
+                        setItemInput(prev => ({ ...prev, ow: "No" }));
                       } else if (e.key === " ") {
                         e.preventDefault();
-                        setItemInput(prev => ({ ...prev, condition: prev.condition === "Fresh" ? "Damage" : "Fresh" }));
+                        setItemInput(prev => ({ ...prev, ow: prev.ow === "Yes" ? "No" : "Yes" }));
                       } else if (e.key === "Tab" && !e.shiftKey) {
                         e.preventDefault();
                         remarksInputRef.current?.focus();
                       } else if (e.key === "Tab" && e.shiftKey) {
                         e.preventDefault();
-                        qtyInputRef.current?.focus();
+                        qtyReceivedInputRef.current?.focus();
                       } else if (e.key === "Enter") {
                         e.preventDefault();
                         remarksInputRef.current?.focus();
@@ -2318,41 +2621,41 @@ export default function ReturnDepartmentView({
                       padding: "2px",
                       boxSizing: "border-box",
                       outline: "none",
-                      boxShadow: conditionFocused ? "0 0 0 2px rgba(56, 189, 248, 0.55)" : "none"
+                      boxShadow: owFocused ? "0 0 0 2px rgba(56, 189, 248, 0.55)" : "none"
                     }}
-                    title="Arrow Left/Right or F/D to switch • Tab = Remarks"
+                    title="Arrow Left/Right or Y/N to switch • Tab = Remarks"
                   >
                     <button
                       type="button"
                       tabIndex={-1}
-                      onClick={() => setItemInput(prev => ({ ...prev, condition: "Fresh" }))}
+                      onClick={() => setItemInput(prev => ({ ...prev, ow: "Yes" }))}
                       className="btn btn-sm"
                       style={{
                         flex: 1,
                         justifyContent: "center",
-                        background: itemInput.condition === "Fresh" ? "rgba(16, 185, 129, 0.22)" : "rgba(255,255,255,0.04)",
-                        border: itemInput.condition === "Fresh" ? "1px solid #10b981" : "1px solid var(--border-glass)",
-                        color: itemInput.condition === "Fresh" ? "#10b981" : "var(--text-muted)",
+                        background: itemInput.ow === "Yes" ? "rgba(245, 158, 11, 0.22)" : "rgba(255,255,255,0.04)",
+                        border: itemInput.ow === "Yes" ? "1px solid #f59e0b" : "1px solid var(--border-glass)",
+                        color: itemInput.ow === "Yes" ? "#fbbf24" : "var(--text-muted)",
                         fontWeight: 700
                       }}
                     >
-                      Fresh
+                      Yes
                     </button>
                     <button
                       type="button"
                       tabIndex={-1}
-                      onClick={() => setItemInput(prev => ({ ...prev, condition: "Damage" }))}
+                      onClick={() => setItemInput(prev => ({ ...prev, ow: "No" }))}
                       className="btn btn-sm"
                       style={{
                         flex: 1,
                         justifyContent: "center",
-                        background: itemInput.condition === "Damage" ? "rgba(239, 68, 68, 0.22)" : "rgba(255,255,255,0.04)",
-                        border: itemInput.condition === "Damage" ? "1px solid #ef4444" : "1px solid var(--border-glass)",
-                        color: itemInput.condition === "Damage" ? "#ef4444" : "var(--text-muted)",
+                        background: itemInput.ow === "No" ? "rgba(16, 185, 129, 0.22)" : "rgba(255,255,255,0.04)",
+                        border: itemInput.ow === "No" ? "1px solid #10b981" : "1px solid var(--border-glass)",
+                        color: itemInput.ow === "No" ? "#10b981" : "var(--text-muted)",
                         fontWeight: 700
                       }}
                     >
-                      Damage
+                      No
                     </button>
                   </div>
                 </div>
@@ -2391,7 +2694,7 @@ export default function ReturnDepartmentView({
                     }}
                     style={{ height: "40px", whiteSpace: "nowrap" }}
                   >
-                    <Plus size={16} /> Add Item
+                    <Plus size={16} /> {insertAtIndex !== null ? `Insert @ #${insertAtIndex + 1}` : "Add Item"}
                   </button>
                 </div>
               </div>
@@ -2410,7 +2713,9 @@ export default function ReturnDepartmentView({
               >
                 <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "0.86rem" }}>
                   <span><strong>Items:</strong> {editorTotals.count}</span>
-                  <span><strong>Total Qty:</strong> {editorTotals.totalQty}</span>
+                  <span><strong>Customer Qty:</strong> {editorTotals.totalCustomerQty}</span>
+                  <span><strong>Qty Received:</strong> {editorTotals.totalQtyReceived}</span>
+                  <span><strong>OW (Yes):</strong> {editorTotals.owYesCount}</span>
                 </div>
 
                 <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
@@ -2472,15 +2777,20 @@ export default function ReturnDepartmentView({
                             setFormError(err);
                             return;
                           }
-                          const totalCount = draftItems.length + (itemInput.itemName && Number(itemInput.qty) > 0 ? 1 : 0);
+                          const totalCount = draftItems.length + (itemInput.itemName && (Number(itemInput.qtyReceived) > 0 || Number(itemInput.customerQty) > 0) ? 1 : 0);
                           if (totalCount === 0) {
                             setFormError("Add at least one opened item before Final Submit to Rejection Store.");
                             return;
                           }
-                          const missingQtyIdx = draftItems.findIndex(r => !(Number(r.qty) > 0));
+                          const blankIdx = draftItems.findIndex(r => !String(r.itemName || "").trim());
+                          if (blankIdx !== -1) {
+                            setFormError(`Row ${blankIdx + 1}: Select an FG Item Name or remove the empty row before Final Submit.`);
+                            return;
+                          }
+                          const missingQtyIdx = draftItems.findIndex(r => !(Number(r.qtyReceived) > 0));
                           if (missingQtyIdx !== -1) {
                             const bad = draftItems[missingQtyIdx];
-                            setFormError(`Row ${missingQtyIdx + 1} (${bad.displayItemName || bad.itemName}): Enter Qty (> 0) before Final Submit.`);
+                            setFormError(`Row ${missingQtyIdx + 1} (${bad.displayItemName || bad.itemName}): Enter Qty Received (> 0) before Final Submit.`);
                             return;
                           }
                           setFormError("");
@@ -2982,7 +3292,8 @@ export default function ReturnDepartmentView({
                           <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{b.openTime || ""}</div>
                         </td>
                         <td>
-                          <strong>{b.totalItemsCount}</strong> items ({b.totalQty} qty)
+                          <strong>{b.totalItemsCount}</strong> items ({b.totalQtyReceived ?? b.totalQty} recv
+                          {Number(b.totalCustomerQty) > 0 ? ` / ${b.totalCustomerQty} cust` : ""})
                         </td>
                         <td>
                           {isDraft && (
@@ -3149,39 +3460,44 @@ export default function ReturnDepartmentView({
                                     <th>#</th>
                                     <th>Item Name</th>
                                     <th>Category</th>
-                                    <th>Qty</th>
-                                    <th>Condition</th>
+                                    <th>Customer Qty</th>
+                                    <th>Qty Received</th>
+                                    <th>OW (Yes/No)</th>
                                     <th>Remarks</th>
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {b.items.map((it, idx) => (
-                                    <tr key={it.id || idx}>
-                                      <td>{idx + 1}</td>
-                                      <td style={{ fontWeight: 600 }}>
-                                        <span>{it.displayItemName || it.itemName}</span>
-                                        {isSuperAdmin && it.aliasName && (
-                                          <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
-                                            (DB: {it.itemName})
+                                  {b.items.map((it, idx) => {
+                                    const owVal = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+                                    return (
+                                      <tr key={it.id || idx}>
+                                        <td>{idx + 1}</td>
+                                        <td style={{ fontWeight: 600 }}>
+                                          <span>{it.displayItemName || it.itemName}</span>
+                                          {isSuperAdmin && it.aliasName && (
+                                            <span style={{ marginLeft: "6px", fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                                              (DB: {it.itemName})
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td>{it.category}</td>
+                                        <td style={{ fontWeight: 600 }}>{it.customerQty ?? "—"}</td>
+                                        <td style={{ fontWeight: 700 }}>{it.qtyReceived ?? it.qty}</td>
+                                        <td>
+                                          <span
+                                            className="badge"
+                                            style={{
+                                              background: owVal === "Yes" ? "rgba(245, 158, 11, 0.18)" : "rgba(16, 185, 129, 0.18)",
+                                              color: owVal === "Yes" ? "#fbbf24" : "#10b981"
+                                            }}
+                                          >
+                                            {owVal}
                                           </span>
-                                        )}
-                                      </td>
-                                      <td>{it.category}</td>
-                                      <td style={{ fontWeight: 700 }}>{it.qty}</td>
-                                      <td>
-                                        <span
-                                          className="badge"
-                                          style={{
-                                            background: it.condition === "Fresh" ? "rgba(16, 185, 129, 0.18)" : "rgba(239, 68, 68, 0.18)",
-                                            color: it.condition === "Fresh" ? "#10b981" : "#ef4444"
-                                          }}
-                                        >
-                                          {it.condition}
-                                        </span>
-                                      </td>
-                                      <td>{it.remarks || "—"}</td>
-                                    </tr>
-                                  ))}
+                                        </td>
+                                        <td>{it.remarks || "—"}</td>
+                                      </tr>
+                                    );
+                                  })}
                                 </tbody>
                               </table>
                             )}

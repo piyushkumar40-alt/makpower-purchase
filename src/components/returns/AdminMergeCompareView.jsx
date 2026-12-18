@@ -260,6 +260,9 @@ export default function AdminMergeCompareView({
     for (const b of batches || []) {
       for (const it of b.items || []) {
         const canonical = String(it.itemName || "").trim();
+        const qtyRecv = Number(it.qtyReceived ?? it.qty) || 0;
+        const custQty = it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty);
+        const owVal = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
         lineRows.push({
           "Replacement No": b.replacementNo,
           "Party Name": b.partyName,
@@ -267,8 +270,9 @@ export default function AdminMergeCompareView({
           "Receive Date": b.receiveDate,
           "Item Name": canonical,
           "Category": it.category || "",
-          "Qty": Number(it.qty) || 0,
-          "Condition": it.condition,
+          "Customer Qty": custQty,
+          "Qty Received": qtyRecv,
+          "OW": owVal,
           "Remarks": it.remarks || ""
         });
 
@@ -277,20 +281,21 @@ export default function AdminMergeCompareView({
           summaryMap.set(key, {
             "Item Name": canonical,
             "Category": it.category || "General",
-            "Fresh Qty": 0,
-            "Damage Qty": 0,
-            "Total Qty": 0
+            "Customer Qty": 0,
+            "Qty Received": 0,
+            "OW (Yes) Qty": 0,
+            "OW (No) Qty": 0
           });
         }
         const entry = summaryMap.get(key);
-        const qty = Number(it.qty) || 0;
-        if (it.condition === "Fresh") entry["Fresh Qty"] += qty;
-        else entry["Damage Qty"] += qty;
-        entry["Total Qty"] += qty;
+        entry["Customer Qty"] += Number(custQty) || 0;
+        entry["Qty Received"] += qtyRecv;
+        if (owVal === "Yes") entry["OW (Yes) Qty"] += qtyRecv;
+        else entry["OW (No) Qty"] += qtyRecv;
       }
     }
 
-    const summaryRows = Array.from(summaryMap.values()).sort((a, b) => b["Total Qty"] - a["Total Qty"]);
+    const summaryRows = Array.from(summaryMap.values()).sort((a, b) => b["Qty Received"] - a["Qty Received"]);
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(summaryRows), "Canonical_Summary");
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(lineRows), "Canonical_Line_Items");
     window.XLSX.writeFile(wb, `Admin_Canonical_Returns_${getTodayDateStr()}.xlsx`);
@@ -418,8 +423,10 @@ export default function AdminMergeCompareView({
         "In Main Catalog": r.existsInMasterCatalog ? "Yes" : "Pending Custom",
         "Draft Qty": r.draftQty,
         "Pending Store Qty": r.pendingStoreQty,
-        "Taken-In Fresh": r.takenInFreshQty,
-        "Taken-In Damage": r.takenInDamageQty,
+        "Taken-In Customer Qty": r.takenInCustomerQty ?? 0,
+        "Taken-In Qty Received": r.takenInTotalQty ?? 0,
+        "Taken-In OW (Yes)": r.takenInOwYesQty ?? 0,
+        "Taken-In OW (No)": r.takenInOwNoQty ?? 0,
         "Return Total Qty": r.returnTotalQty,
         "IMS Net Stock": r.imsNetStock,
         "IMS Inward": r.imsInward,
@@ -888,8 +895,9 @@ export default function AdminMergeCompareView({
                     <th>Catalog Status</th>
                     <th>Draft Qty</th>
                     <th>Pending Store</th>
-                    <th>Taken-In Fresh</th>
-                    <th>Taken-In Damage</th>
+                    <th>Taken-In Cust.</th>
+                    <th>Taken-In Recv.</th>
+                    <th>OW (Yes / No)</th>
                     <th>Return Total</th>
                     <th>IMS Net Stock</th>
                   </tr>
@@ -916,8 +924,13 @@ export default function AdminMergeCompareView({
                         </td>
                         <td>{r.draftQty}</td>
                         <td>{r.pendingStoreQty}</td>
-                        <td style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInFreshQty}</td>
-                        <td style={{ color: "#ef4444", fontWeight: 700 }}>{r.takenInDamageQty}</td>
+                        <td style={{ color: "#38bdf8", fontWeight: 700 }}>{r.takenInCustomerQty ?? 0}</td>
+                        <td style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInTotalQty ?? 0}</td>
+                        <td>
+                          <span style={{ color: "#fbbf24", fontWeight: 700 }}>{r.takenInOwYesQty ?? 0}</span>
+                          {" / "}
+                          <span style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInOwNoQty ?? 0}</span>
+                        </td>
                         <td style={{ fontWeight: 800 }}>{r.returnTotalQty}</td>
                         <td style={{ fontWeight: 700, color: "#38bdf8" }}>{r.imsNetStock}</td>
                       </tr>

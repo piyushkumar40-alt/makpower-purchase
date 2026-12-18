@@ -81,27 +81,29 @@ export function downloadReturnBatchPdf(batch, options = {}) {
   const items = Array.isArray(batch.items) ? batch.items : [];
   const bodyRows = items.length > 0
     ? items.map((it, idx) => {
-        const cond = String(it.condition || "").trim().toLowerCase();
         const rem = String(it.remarks || "").trim();
-        let remarksCell = "";
-        if (cond === "damage") {
-          remarksCell = rem ? `DAMAGE - ${rem.toUpperCase()}` : "DAMAGE";
-        } else if (rem) {
-          remarksCell = rem.toUpperCase();
-        }
+        const remarksCell = rem ? rem.toUpperCase() : "";
         const itemLabel = useCanonicalOnly
           ? String(it.itemName || "")
           : String(it.displayItemName || it.itemName || "");
+        const custQtyText =
+          it.customerQty === null || it.customerQty === undefined || it.customerQty === ""
+            ? "-"
+            : String(it.customerQty);
+        const recvQtyText = String(it.qtyReceived ?? it.qty ?? "");
+        const owText = String(it.ow || "No").trim().toLowerCase() === "yes" ? "YES" : "NO";
         return [
           String(idx + 1),
           itemLabel.toUpperCase(),
           String(it.category || "").toUpperCase(),
-          String(it.qty ?? ""),
+          custQtyText,
+          recvQtyText,
+          owText,
           "",
           remarksCell
         ];
       })
-    : [["1", "-", "-", "0", "", "DRAFT - NO ITEMS YET"]];
+    : [["1", "-", "-", "-", "0", "-", "", "DRAFT - NO ITEMS YET"]];
 
   autoTable(doc, {
     startY: 12,
@@ -111,7 +113,7 @@ export function downloadReturnBatchPdf(batch, options = {}) {
       [
         {
           content: partyHeader,
-          colSpan: 6,
+          colSpan: 8,
           styles: {
             fillColor: [146, 208, 80],
             textColor: [0, 0, 0],
@@ -147,6 +149,7 @@ export function downloadReturnBatchPdf(batch, options = {}) {
         },
         {
           content: recDateText,
+          colSpan: 2,
           styles: {
             fillColor: [146, 208, 80],
             textColor: [0, 0, 0],
@@ -157,6 +160,7 @@ export function downloadReturnBatchPdf(batch, options = {}) {
         },
         {
           content: openDateText,
+          colSpan: 2,
           styles: {
             fillColor: [146, 208, 80],
             textColor: [0, 0, 0],
@@ -180,7 +184,9 @@ export function downloadReturnBatchPdf(batch, options = {}) {
         { content: "SL NO.", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "MODEL", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "CATEGORY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "RPLC", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "CUST QTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "RECV QTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "OW", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "LOCATION", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "REMARKS", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } }
       ]
@@ -188,22 +194,24 @@ export function downloadReturnBatchPdf(batch, options = {}) {
     body: bodyRows,
     styles: {
       font: "helvetica",
-      fontSize: 8.5,
+      fontSize: 8.2,
       fontStyle: "bold",
       textColor: [0, 0, 0],
       lineColor: [0, 0, 0],
       lineWidth: 0.35,
       halign: "center",
       valign: "middle",
-      cellPadding: { top: 2, bottom: 2, left: 2.5, right: 2.5 }
+      cellPadding: { top: 2, bottom: 2, left: 2, right: 2 }
     },
     columnStyles: {
-      0: { cellWidth: 16 },
+      0: { cellWidth: 12 },
       1: { cellWidth: 42 },
-      2: { cellWidth: 32 },
-      3: { cellWidth: 28 },
-      4: { cellWidth: 34 },
-      5: { cellWidth: 38 }
+      2: { cellWidth: 28 },
+      3: { cellWidth: 18 },
+      4: { cellWidth: 18 },
+      5: { cellWidth: 14 },
+      6: { cellWidth: 26 },
+      7: { cellWidth: 32 }
     }
   });
 

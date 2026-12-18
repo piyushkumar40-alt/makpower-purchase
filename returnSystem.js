@@ -287,6 +287,18 @@ export function ensureLocalReturnData(data) {
       it.displayItemName = it.aliasName ? formatAliasDisplayName(it.aliasName, it.itemName) : it.itemName;
       changed = true;
     }
+    if (it.qtyReceived === undefined) {
+      it.qtyReceived = Number(it.qty) || 0;
+      changed = true;
+    }
+    if (it.customerQty === undefined) {
+      it.customerQty = null;
+      changed = true;
+    }
+    if (!it.ow) {
+      it.ow = "No";
+      changed = true;
+    }
   }
   return changed;
 }
@@ -394,9 +406,13 @@ export async function setupReturnSystemPg(pool) {
         "aliasName" TEXT DEFAULT '',
         "displayItemName" TEXT,
         "category" TEXT NOT NULL,
+        "customerQty" NUMERIC,
+        "qtyReceived" NUMERIC,
         "qty" NUMERIC NOT NULL,
-        "condition" TEXT NOT NULL,
+        "ow" TEXT DEFAULT 'No',
+        "condition" TEXT DEFAULT '',
         "remarks" TEXT,
+        "sortOrder" INTEGER,
         "addedById" TEXT,
         "addedByName" TEXT,
         "addedAt" TEXT,
@@ -404,7 +420,25 @@ export async function setupReturnSystemPg(pool) {
       );
       ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "aliasName" TEXT DEFAULT '';
       ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "displayItemName" TEXT;
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "customerQty" NUMERIC;
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "qtyReceived" NUMERIC;
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "ow" TEXT DEFAULT 'No';
+      ALTER TABLE return_batch_items ADD COLUMN IF NOT EXISTS "sortOrder" INTEGER;
+      ALTER TABLE return_batch_items ALTER COLUMN "condition" DROP NOT NULL;
+      ALTER TABLE return_batch_items ALTER COLUMN "condition" SET DEFAULT '';
     `);
+
+    await pool.query(`
+      UPDATE return_batch_items
+      SET "qtyReceived" = "qty"
+      WHERE "qtyReceived" IS NULL;
+    `).catch(() => {});
+
+    await pool.query(`
+      UPDATE return_batch_items
+      SET "ow" = 'No'
+      WHERE "ow" IS NULL OR TRIM("ow") = '';
+    `).catch(() => {});
 
     await pool.query(`
       UPDATE return_batch_items
@@ -1103,19 +1137,32 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
 
       const { matchedItem, aliasName, displayItemName } = resolved;
       const allowZeroDraftQty = !requireAtLeastOneItem && body.action !== "append" && body.action !== "admin_update";
-      const rawQtyEmpty = row.qty === "" || row.qty === null || row.qty === undefined;
-      const qty = rawQtyEmpty && allowZeroDraftQty ? 0 : Number(row.qty);
-      if (!Number.isFinite(qty) || (allowZeroDraftQty ? qty < 0 : qty <= 0)) {
+
+      const rawCustEmpty = row.customerQty === "" || row.customerQty === null || row.customerQty === undefined;
+      const customerQty = rawCustEmpty ? null : Number(row.customerQty);
+      if (customerQty !== null && (!Number.isFinite(customerQty) || customerQty < 0)) {
+        return { error: `Row ${idx + 1} (${displayItemName}): Customer Qty cannot be negative.` };
+      }
+
+      const rawRecv = row.qtyReceived !== undefined ? row.qtyReceived : row.qty;
+      const rawQtyEmpty = rawRecv === "" || rawRecv === null || rawRecv === undefined;
+      const qtyReceived = rawQtyEmpty && allowZeroDraftQty ? 0 : Number(rawRecv);
+      if (!Number.isFinite(qtyReceived) || (allowZeroDraftQty ? qtyReceived < 0 : qtyReceived <= 0)) {
         return {
           error: allowZeroDraftQty
-            ? `Row ${idx + 1} (${displayItemName}): Qty cannot be negative.`
-            : `Row ${idx + 1} (${displayItemName}): Qty must be greater than 0.`
+            ? `Row ${idx + 1} (${displayItemName}): Qty Received cannot be negative.`
+            : `Row ${idx + 1} (${displayItemName}): Qty Received must be greater than 0.`
         };
       }
 
-      const rawCond = String(row.condition || "").trim().toLowerCase();
-      if (rawCond !== "fresh" && rawCond !== "damage") {
-        return { error: `Row ${idx + 1} (${displayItemName}): Item Condition must be Fresh or Damage.` };
+      const rawOw = String(row.ow ?? "No").trim().toLowerCase();
+      let ow;
+      if (rawOw === "yes" || rawOw === "y" || rawOw === "true" || rawOw === "1") {
+        ow = "Yes";
+      } else if (rawOw === "no" || rawOw === "n" || rawOw === "false" || rawOw === "0" || rawOw === "") {
+        ow = "No";
+      } else {
+        return { error: `Row ${idx + 1} (${displayItemName}): OW must be Yes or No.` };
       }
 
       const category = String(row.category || matchedItem.category || "").trim() || matchedItem.category || "General";
@@ -1126,9 +1173,13 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         aliasName: aliasName || "",
         displayItemName: displayItemName || matchedItem.name,
         category,
-        qty,
-        condition: rawCond === "fresh" ? "Fresh" : "Damage",
-        remarks: String(row.remarks || "").trim()
+        customerQty,
+        qtyReceived,
+        qty: qtyReceived,
+        ow,
+        condition: String(row.condition || "").trim(),
+        remarks: String(row.remarks || "").trim(),
+        sortOrder: idx + 1
       });
     }
 
@@ -1149,28 +1200,46 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const safeBatch = { ...(batch || {}) };
     delete safeBatch.serialNo;
     delete safeBatch.backendRefNo;
-    const items = (itemsList || []).map(it => {
+    const sortedItems = [...(itemsList || [])].sort((a, b) => {
+      const sa = a.sortOrder !== null && a.sortOrder !== undefined ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
+      const sb = b.sortOrder !== null && b.sortOrder !== undefined ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      return 0;
+    });
+    const items = sortedItems.map(it => {
       const aliasName = String(it.aliasName || "").trim();
       const canonicalName = String(it.itemName || "").trim();
       const displayItemName = String(it.displayItemName || "").trim() || (aliasName ? formatAliasDisplayName(aliasName, canonicalName) : canonicalName);
+      const qtyReceived = Number(it.qtyReceived !== null && it.qtyReceived !== undefined ? it.qtyReceived : it.qty) || 0;
+      const customerQty = it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? null : (Number(it.customerQty) || 0);
+      const ow = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
       return {
         ...it,
         itemName: canonicalName,
         aliasName,
         displayItemName,
-        qty: Number(it.qty) || 0
+        customerQty,
+        qtyReceived,
+        qty: qtyReceived,
+        ow
       };
     });
-    const freshQty = items.filter(i => i.condition === "Fresh").reduce((acc, i) => acc + i.qty, 0);
-    const damageQty = items.filter(i => i.condition === "Damage").reduce((acc, i) => acc + i.qty, 0);
+    const totalCustomerQty = items.reduce((acc, i) => acc + (Number(i.customerQty) || 0), 0);
+    const totalQtyReceived = items.reduce((acc, i) => acc + (Number(i.qtyReceived) || 0), 0);
+    const owYesCount = items.filter(i => i.ow === "Yes").length;
+    const owYesQty = items.filter(i => i.ow === "Yes").reduce((acc, i) => acc + (Number(i.qtyReceived) || 0), 0);
+    const owNoQty = items.filter(i => i.ow !== "Yes").reduce((acc, i) => acc + (Number(i.qtyReceived) || 0), 0);
     return {
       ...safeBatch,
       parcelQty: Number(safeBatch.parcelQty) || 0,
       items,
       totalItemsCount: items.length,
-      totalQty: freshQty + damageQty,
-      freshQty,
-      damageQty
+      totalCustomerQty,
+      totalQtyReceived,
+      totalQty: totalQtyReceived,
+      owYesCount,
+      owYesQty,
+      owNoQty
     };
   }
 
@@ -1406,7 +1475,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         let itemsByBatch = new Map();
         if (batchIds.length > 0) {
           const itemsRes = await pool.query(
-            `SELECT * FROM return_batch_items WHERE "batchId" = ANY($1::text[]) ORDER BY "addedAt" ASC, "id" ASC`,
+            `SELECT * FROM return_batch_items WHERE "batchId" = ANY($1::text[]) ORDER BY "sortOrder" ASC NULLS LAST, "addedAt" ASC, "id" ASC`,
             [batchIds]
           );
           for (const it of itemsRes.rows) {
@@ -1528,12 +1597,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const row of itemRows) {
             await client.query(
               `INSERT INTO return_batch_items (
-                "id", "batchId", "itemName", "aliasName", "displayItemName", "category", "qty", "condition", "remarks",
+                "id", "batchId", "itemName", "aliasName", "displayItemName", "category",
+                "customerQty", "qtyReceived", "qty", "ow", "condition", "remarks", "sortOrder",
                 "addedById", "addedByName", "addedAt", "updatedAt"
-              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
               [
                 row.id, row.batchId, row.itemName, row.aliasName || "", row.displayItemName || row.itemName,
-                row.category, row.qty, row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+                row.category, row.customerQty, row.qtyReceived, row.qty, row.ow || "No",
+                row.condition || "", row.remarks, row.sortOrder ?? null,
+                row.addedById, row.addedByName, row.addedAt, row.updatedAt
               ]
             );
           }
@@ -1610,6 +1682,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       }
 
       const incomingById = new Map((incoming.items || []).map(it => [String(it.id), it]));
+      const sameOptionalNum = (a, b) => {
+        const na = a === null || a === undefined || a === "" ? null : Number(a);
+        const nb = b === null || b === undefined || b === "" ? null : Number(b);
+        return na === nb;
+      };
       for (const oldIt of existingItems || []) {
         const match = incomingById.get(String(oldIt.id));
         if (!match) {
@@ -1622,8 +1699,9 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           String(match.itemName || "").trim() === String(oldIt.itemName || "").trim() &&
           String(match.aliasName || "").trim() === String(oldIt.aliasName || "").trim() &&
           String(match.category || "").trim() === String(oldIt.category || "").trim() &&
-          Number(match.qty) === Number(oldIt.qty) &&
-          String(match.condition || "").trim() === String(oldIt.condition || "").trim() &&
+          sameOptionalNum(match.customerQty, oldIt.customerQty) &&
+          Number(match.qtyReceived ?? match.qty) === Number(oldIt.qtyReceived ?? oldIt.qty) &&
+          String(match.ow || "No").trim() === String(oldIt.ow || "No").trim() &&
           String(match.remarks || "").trim() === String(oldIt.remarks || "").trim();
         if (!sameItem) {
           return {
@@ -1694,13 +1772,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           const oldItemsMap = new Map(existingItemsRes.rows.map(it => [it.id, it]));
           itemRows = items.map(it => {
             const prev = oldItemsMap.get(it.id);
+            const prevCust = prev?.customerQty === null || prev?.customerQty === undefined || prev?.customerQty === "" ? null : Number(prev.customerQty);
             const isUnchangedOld =
               prev &&
               String(prev.itemName || "").trim() === it.itemName &&
               String(prev.aliasName || "").trim() === (it.aliasName || "") &&
               String(prev.category || "").trim() === it.category &&
-              Number(prev.qty) === Number(it.qty) &&
-              String(prev.condition || "").trim() === it.condition &&
+              prevCust === it.customerQty &&
+              Number(prev.qtyReceived ?? prev.qty) === Number(it.qtyReceived) &&
+              String(prev.ow || "No").trim() === it.ow &&
               String(prev.remarks || "").trim() === it.remarks;
             return {
               ...it,
@@ -1740,12 +1820,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const row of itemRows) {
             await client.query(
               `INSERT INTO return_batch_items (
-                "id", "batchId", "itemName", "aliasName", "displayItemName", "category", "qty", "condition", "remarks",
+                "id", "batchId", "itemName", "aliasName", "displayItemName", "category",
+                "customerQty", "qtyReceived", "qty", "ow", "condition", "remarks", "sortOrder",
                 "addedById", "addedByName", "addedAt", "updatedAt"
-              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
               [
                 row.id, row.batchId, row.itemName, row.aliasName || "", row.displayItemName || row.itemName,
-                row.category, row.qty, row.condition, row.remarks, row.addedById, row.addedByName, row.addedAt, row.updatedAt
+                row.category, row.customerQty, row.qtyReceived, row.qty, row.ow || "No",
+                row.condition || "", row.remarks, row.sortOrder ?? null,
+                row.addedById, row.addedByName, row.addedAt, row.updatedAt
               ]
             );
           }
@@ -1793,13 +1876,15 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         const oldItemsMap = new Map(existingItems.map(it => [it.id, it]));
         itemRows = items.map(it => {
           const prev = oldItemsMap.get(it.id);
+          const prevCust = prev?.customerQty === null || prev?.customerQty === undefined || prev?.customerQty === "" ? null : Number(prev.customerQty);
           const isUnchangedOld =
             prev &&
             String(prev.itemName || "").trim() === it.itemName &&
             String(prev.aliasName || "").trim() === (it.aliasName || "") &&
             String(prev.category || "").trim() === it.category &&
-            Number(prev.qty) === Number(it.qty) &&
-            String(prev.condition || "").trim() === it.condition &&
+            prevCust === it.customerQty &&
+            Number(prev.qtyReceived ?? prev.qty) === Number(it.qtyReceived) &&
+            String(prev.ow || "No").trim() === it.ow &&
             String(prev.remarks || "").trim() === it.remarks;
           return {
             ...it,
@@ -1870,17 +1955,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "Entry is already submitted." });
           }
-          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "sortOrder" ASC NULLS LAST, "addedAt" ASC, "id" ASC`, [id]);
           if (itemsRes.rows.length === 0) {
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
           }
-          const zeroQtyItem = itemsRes.rows.find(r => !(Number(r.qty) > 0));
+          const zeroQtyItem = itemsRes.rows.find(r => !(Number(r.qtyReceived ?? r.qty) > 0));
           if (zeroQtyItem) {
             await client.query("ROLLBACK");
             return res.status(400).json({
               success: false,
-              error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty > 0 before Final Submit. Open Draft to add Qty.`
+              error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty Received > 0 before Final Submit. Open Draft to add Qty Received.`
             });
           }
           const updRes = await client.query(
@@ -1912,11 +1997,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         if (itemRows.length === 0) {
           return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
         }
-        const zeroQtyItem = itemRows.find(r => !(Number(r.qty) > 0));
+        const zeroQtyItem = itemRows.find(r => !(Number(r.qtyReceived ?? r.qty) > 0));
         if (zeroQtyItem) {
           return res.status(400).json({
             success: false,
-            error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty > 0 before Final Submit. Open Draft to add Qty.`
+            error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty Received > 0 before Final Submit. Open Draft to add Qty Received.`
           });
         }
         updatedBatch = {
@@ -2018,13 +2103,27 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         nextDisplay = oldDisplay;
       }
 
-      const nextQty = Number(patch.qty !== undefined ? patch.qty : oldIt.qty);
+      const oldQty = Number(oldIt.qtyReceived ?? oldIt.qty);
+      const rawNextQty = patch.qtyReceived !== undefined ? patch.qtyReceived : (patch.qty !== undefined ? patch.qty : oldQty);
+      const nextQty = Number(rawNextQty);
       if (!Number.isFinite(nextQty) || nextQty <= 0) {
-        return { error: `Item "${nextDisplay}": Qty must be greater than 0.` };
+        return { error: `Item "${nextDisplay}": Qty Received must be greater than 0.` };
       }
 
+      const oldCust = oldIt.customerQty === null || oldIt.customerQty === undefined || oldIt.customerQty === "" ? null : Number(oldIt.customerQty);
+      const rawNextCust = patch.customerQty !== undefined ? patch.customerQty : oldCust;
+      const nextCust = rawNextCust === "" || rawNextCust === null || rawNextCust === undefined ? null : Number(rawNextCust);
+      if (nextCust !== null && (!Number.isFinite(nextCust) || nextCust < 0)) {
+        return { error: `Item "${nextDisplay}": Customer Qty cannot be negative.` };
+      }
+
+      const oldOw = String(oldIt.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+      const nextOwRaw = patch.ow !== undefined ? String(patch.ow || "No").trim().toLowerCase() : oldOw.toLowerCase();
+      const nextOw = nextOwRaw === "yes" || nextOwRaw === "y" || nextOwRaw === "true" || nextOwRaw === "1" ? "Yes" : "No";
+
       const nameChanged = oldDisplay !== nextDisplay || String(oldIt.itemName || "").trim() !== nextName;
-      const qtyChanged = Number(oldIt.qty) !== nextQty;
+      const qtyChanged = oldQty !== nextQty;
+      const owChanged = oldOw !== nextOw;
       if (nameChanged) {
         diffs.push({
           kind: "name",
@@ -2039,9 +2138,19 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           kind: "qty",
           itemId: oldIt.id,
           itemName: nextDisplay,
-          oldQty: Number(oldIt.qty),
+          oldQty,
           newQty: nextQty,
-          text: `Qty changed (${nextDisplay}): ${Number(oldIt.qty)} → ${nextQty}`
+          text: `Qty Received changed (${nextDisplay}): ${oldQty} → ${nextQty}`
+        });
+      }
+      if (owChanged) {
+        diffs.push({
+          kind: "ow",
+          itemId: oldIt.id,
+          itemName: nextDisplay,
+          oldOw,
+          newOw: nextOw,
+          text: `OW changed (${nextDisplay}): ${oldOw} → ${nextOw}`
         });
       }
 
@@ -2051,8 +2160,11 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         aliasName: nextAlias,
         displayItemName: nextDisplay,
         category: nextCategory,
+        customerQty: nextCust,
+        qtyReceived: nextQty,
         qty: nextQty,
-        changed: nameChanged || qtyChanged
+        ow: nextOw,
+        changed: nameChanged || qtyChanged || owChanged || oldCust !== nextCust
       });
     }
     return { updatedItems, diffs };
@@ -2198,7 +2310,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             });
           }
 
-          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "sortOrder" ASC NULLS LAST, "addedAt" ASC, "id" ASC`, [id]);
           const normResult = await normalizeStoreItemEdits(itemsRes.rows, incomingItems);
           if (normResult.error) {
             await client.query("ROLLBACK");
@@ -2208,8 +2320,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const it of normResult.updatedItems) {
             if (it.changed) {
               await client.query(
-                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "qty" = $5, "updatedAt" = $6 WHERE "id" = $7`,
-                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.qty, now, it.id]
+                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "customerQty" = $5, "qtyReceived" = $6, "qty" = $7, "ow" = $8, "updatedAt" = $9 WHERE "id" = $10`,
+                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.customerQty, it.qtyReceived, it.qty, it.ow || "No", now, it.id]
               );
             }
           }
@@ -2267,7 +2379,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         data.returnBatchItems = data.returnBatchItems.map(it => {
           const u = updatedMap.get(it.id);
           if (!u || !u.changed) return it;
-          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, customerQty: u.customerQty, qtyReceived: u.qtyReceived, qty: u.qty, ow: u.ow || "No", updatedAt: now };
         });
 
         const nextEditLog = mergeStoreEditLog(existing.storeEditLog, normResult.diffs, req.returnUser.name, ist);
@@ -2336,7 +2448,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             return res.status(400).json({ success: false, error: "Draft entries cannot be edited by Rejection Store." });
           }
 
-          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "addedAt" ASC, "id" ASC`, [id]);
+          const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "sortOrder" ASC NULLS LAST, "addedAt" ASC, "id" ASC`, [id]);
           const normResult = await normalizeStoreItemEdits(itemsRes.rows, incomingItems);
           if (normResult.error) {
             await client.query("ROLLBACK");
@@ -2346,8 +2458,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           for (const it of normResult.updatedItems) {
             if (it.changed) {
               await client.query(
-                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "qty" = $5, "updatedAt" = $6 WHERE "id" = $7`,
-                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.qty, now, it.id]
+                `UPDATE return_batch_items SET "itemName" = $1, "aliasName" = $2, "displayItemName" = $3, "category" = $4, "customerQty" = $5, "qtyReceived" = $6, "qty" = $7, "ow" = $8, "updatedAt" = $9 WHERE "id" = $10`,
+                [it.itemName, it.aliasName || "", it.displayItemName || it.itemName, it.category, it.customerQty, it.qtyReceived, it.qty, it.ow || "No", now, it.id]
               );
             }
           }
@@ -2402,7 +2514,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         data.returnBatchItems = data.returnBatchItems.map(it => {
           const u = updatedMap.get(it.id);
           if (!u || !u.changed) return it;
-          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, qty: u.qty, updatedAt: now };
+          return { ...it, itemName: u.itemName, aliasName: u.aliasName || "", displayItemName: u.displayItemName || u.itemName, category: u.category, customerQty: u.customerQty, qtyReceived: u.qtyReceived, qty: u.qty, ow: u.ow || "No", updatedAt: now };
         });
 
         const nextRemarks = hasStoreRemarks ? incomingRemarks : (existing.storeRemarks || "");
@@ -3677,8 +3789,10 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
               rbi."itemName",
               rbi."displayItemName",
               rbi."category",
+              rbi."customerQty",
+              rbi."qtyReceived",
               rbi."qty",
-              rbi."condition",
+              rbi."ow",
               rb."status"
             FROM return_batch_items rbi
             JOIN return_batches rb ON rb."id" = rbi."batchId"
@@ -3742,8 +3856,9 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             returnDisplayNames: new Set(),
             draftQty: 0,
             pendingStoreQty: 0,
-            takenInFreshQty: 0,
-            takenInDamageQty: 0,
+            takenInCustomerQty: 0,
+            takenInOwYesQty: 0,
+            takenInOwNoQty: 0,
             takenInTotalQty: 0,
             returnTotalQty: 0,
             imsNetStock: ims ? ims.imsNetStock : 0,
@@ -3755,14 +3870,17 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         const entry = aggMap.get(key);
         const disp = String(r.displayItemName || canonical).trim();
         if (disp) entry.returnDisplayNames.add(disp);
-        const qty = Number(r.qty) || 0;
+        const qty = Number(r.qtyReceived ?? r.qty) || 0;
+        const custQty = Number(r.customerQty) || 0;
+        const isOwYes = String(r.ow || "No").trim().toLowerCase() === "yes";
         entry.returnTotalQty += qty;
         if (r.status === "draft") entry.draftQty += qty;
         else if (r.status === "submitted") entry.pendingStoreQty += qty;
         else if (r.status === "taken_in") {
           entry.takenInTotalQty += qty;
-          if (r.condition === "Fresh") entry.takenInFreshQty += qty;
-          else entry.takenInDamageQty += qty;
+          entry.takenInCustomerQty += custQty;
+          if (isOwYes) entry.takenInOwYesQty += qty;
+          else entry.takenInOwNoQty += qty;
         }
       }
 
