@@ -66,6 +66,22 @@ export function getDraftPendencyInfo(batch) {
   };
 }
 
+function getItemNumericParts(it) {
+  const recvQty = Number(it.qtyReceived !== null && it.qtyReceived !== undefined ? it.qtyReceived : it.qty) || 0;
+  const custQty =
+    it.customerQty === null || it.customerQty === undefined || it.customerQty === ""
+      ? null
+      : Number(it.customerQty);
+  const rawOw = it.owQty !== undefined && it.owQty !== null && it.owQty !== "" ? it.owQty : it.ow;
+  const parsedOw = rawOw === undefined || rawOw === null || rawOw === "" || String(rawOw).trim().toLowerCase() === "no" || String(rawOw).trim().toLowerCase() === "yes"
+    ? 0
+    : Number(rawOw);
+  const owQty = Number.isFinite(parsedOw) && parsedOw >= 0 ? parsedOw : 0;
+  const rplcQty = Math.max(0, recvQty - owQty);
+  const diffQty = custQty === null || !Number.isFinite(custQty) ? null : Math.max(0, recvQty - custQty);
+  return { recvQty, custQty, owQty, rplcQty, diffQty };
+}
+
 export function downloadReturnBatchPdf(batch, options = {}) {
   if (!batch) return;
   const useCanonicalOnly = Boolean(options?.useCanonicalOnly);
@@ -86,24 +102,17 @@ export function downloadReturnBatchPdf(batch, options = {}) {
         const itemLabel = useCanonicalOnly
           ? String(it.itemName || "")
           : String(it.displayItemName || it.itemName || "");
-        const custQtyText =
-          it.customerQty === null || it.customerQty === undefined || it.customerQty === ""
-            ? "-"
-            : String(it.customerQty);
-        const recvQtyText = String(it.qtyReceived ?? it.qty ?? "");
-        const owText = String(it.ow || "No").trim().toLowerCase() === "yes" ? "YES" : "NO";
+        const { rplcQty } = getItemNumericParts(it);
         return [
           String(idx + 1),
           itemLabel.toUpperCase(),
           String(it.category || "").toUpperCase(),
-          custQtyText,
-          recvQtyText,
-          owText,
+          String(rplcQty),
           "",
           remarksCell
         ];
       })
-    : [["1", "-", "-", "-", "0", "-", "", "DRAFT - NO ITEMS YET"]];
+    : [["1", "-", "-", "0", "", "DRAFT - NO ITEMS YET"]];
 
   autoTable(doc, {
     startY: 12,
@@ -113,7 +122,7 @@ export function downloadReturnBatchPdf(batch, options = {}) {
       [
         {
           content: partyHeader,
-          colSpan: 8,
+          colSpan: 6,
           styles: {
             fillColor: [146, 208, 80],
             textColor: [0, 0, 0],
@@ -139,6 +148,164 @@ export function downloadReturnBatchPdf(batch, options = {}) {
         },
         {
           content: parcelText,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 8.5,
+            halign: "left"
+          }
+        },
+        {
+          content: recDateText,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 8.5,
+            halign: "left"
+          }
+        },
+        {
+          content: openDateText,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 8.5,
+            halign: "left"
+          }
+        },
+        {
+          content: timeText,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 8.5,
+            halign: "left"
+          }
+        }
+      ],
+      [
+        { content: "SL NO.", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "MODEL", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "CATEGORY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "RPLC", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "LOCATION", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "REMARKS", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } }
+      ]
+    ],
+    body: bodyRows,
+    styles: {
+      font: "helvetica",
+      fontSize: 8.5,
+      fontStyle: "bold",
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.35,
+      halign: "center",
+      valign: "middle",
+      cellPadding: { top: 2, bottom: 2, left: 2.5, right: 2.5 }
+    },
+    columnStyles: {
+      0: { cellWidth: 16 },
+      1: { cellWidth: 42 },
+      2: { cellWidth: 32 },
+      3: { cellWidth: 28 },
+      4: { cellWidth: 34 },
+      5: { cellWidth: 38 }
+    }
+  });
+
+  const safeParty = String(batch.partyName || "Party").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 30);
+  const safeRep = String(batch.replacementNo || "Return").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 20);
+  doc.save(`Replacement_${safeRep}_${safeParty}.pdf`);
+}
+
+export function downloadReturnDetailPdf(batch, options = {}) {
+  if (!batch) return;
+  const useCanonicalOnly = Boolean(options?.useCanonicalOnly);
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+
+  const partyHeader = String(batch.partyName || "").toUpperCase();
+  const rplcText = `REPLACEMENT NO-${String(batch.replacementNo || "").toUpperCase()}`;
+  const parcelText = `PARCEL-${batch.parcelQty ?? ""}`;
+  const recDateText = `RECEIVE DATE-${formatShortDate(batch.receiveDate)}`;
+  const openDateText = `OPEN DATE-${formatShortDate(batch.openDate)}`;
+  const timeText = `TIME-${formatShortTime(batch.openTime)}`;
+
+  const items = Array.isArray(batch.items) ? batch.items : [];
+  const bodyRows = items.length > 0
+    ? items.map((it, idx) => {
+        const rem = String(it.remarks || "").trim();
+        const remarksCell = rem ? rem.toUpperCase() : "";
+        const itemLabel = useCanonicalOnly
+          ? String(it.itemName || "")
+          : String(it.displayItemName || it.itemName || "");
+        const { recvQty, custQty, owQty, rplcQty, diffQty } = getItemNumericParts(it);
+        return [
+          String(idx + 1),
+          itemLabel.toUpperCase(),
+          "",
+          custQty === null ? "" : String(custQty),
+          String(recvQty),
+          diffQty === null ? "" : String(diffQty),
+          owQty > 0 ? String(owQty) : "",
+          String(rplcQty),
+          remarksCell
+        ];
+      })
+    : [["1", "-", "", "", "0", "", "", "0", "DRAFT - NO ITEMS YET"]];
+
+  autoTable(doc, {
+    startY: 10,
+    margin: { left: 8, right: 8, top: 10, bottom: 10 },
+    theme: "grid",
+    head: [
+      [
+        {
+          content: partyHeader,
+          colSpan: 5,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 9.5,
+            halign: "left",
+            valign: "middle",
+            cellPadding: { top: 2.5, bottom: 2.5, left: 3, right: 3 }
+          }
+        },
+        {
+          content: "REPLACEMENT DETAIL",
+          colSpan: 4,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 9.5,
+            halign: "center",
+            valign: "middle",
+            cellPadding: { top: 2.5, bottom: 2.5, left: 3, right: 3 }
+          }
+        }
+      ],
+      [
+        {
+          content: rplcText,
+          colSpan: 2,
+          styles: {
+            fillColor: [146, 208, 80],
+            textColor: [0, 0, 0],
+            fontStyle: "bold",
+            fontSize: 8.5,
+            halign: "left"
+          }
+        },
+        {
+          content: parcelText,
+          colSpan: 2,
           styles: {
             fillColor: [146, 208, 80],
             textColor: [0, 0, 0],
@@ -183,18 +350,19 @@ export function downloadReturnBatchPdf(batch, options = {}) {
       [
         { content: "SL NO.", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "MODEL", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "CATEGORY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "CUST QTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "RECV QTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "OW", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
-        { content: "LOCATION", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "BATTERY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "CUSTOMER\nQTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "RECEIVED\nQTY", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "DIFF.", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "O/W", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
+        { content: "RPLC", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } },
         { content: "REMARKS", styles: { fillColor: [255, 0, 0], textColor: [255, 255, 255], fontStyle: "bold", halign: "center" } }
       ]
     ],
     body: bodyRows,
     styles: {
       font: "helvetica",
-      fontSize: 8.2,
+      fontSize: 8.5,
       fontStyle: "bold",
       textColor: [0, 0, 0],
       lineColor: [0, 0, 0],
@@ -204,18 +372,19 @@ export function downloadReturnBatchPdf(batch, options = {}) {
       cellPadding: { top: 2, bottom: 2, left: 2, right: 2 }
     },
     columnStyles: {
-      0: { cellWidth: 12 },
-      1: { cellWidth: 42 },
+      0: { cellWidth: 14 },
+      1: { cellWidth: 46 },
       2: { cellWidth: 28 },
-      3: { cellWidth: 18 },
-      4: { cellWidth: 18 },
-      5: { cellWidth: 14 },
-      6: { cellWidth: 26 },
-      7: { cellWidth: 32 }
+      3: { cellWidth: 26 },
+      4: { cellWidth: 26 },
+      5: { cellWidth: 18 },
+      6: { cellWidth: 18 },
+      7: { cellWidth: 20 },
+      8: { cellWidth: 85 }
     }
   });
 
   const safeParty = String(batch.partyName || "Party").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 30);
   const safeRep = String(batch.replacementNo || "Return").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 20);
-  doc.save(`Replacement_${safeRep}_${safeParty}.pdf`);
+  doc.save(`Replacement_Detail_${safeRep}_${safeParty}.pdf`);
 }

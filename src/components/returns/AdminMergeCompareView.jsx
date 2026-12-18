@@ -262,7 +262,10 @@ export default function AdminMergeCompareView({
         const canonical = String(it.itemName || "").trim();
         const qtyRecv = Number(it.qtyReceived ?? it.qty) || 0;
         const custQty = it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty);
-        const owVal = String(it.ow || "No").trim().toLowerCase() === "yes" ? "Yes" : "No";
+        const rawOw = it.owQty !== undefined && it.owQty !== null && it.owQty !== "" ? it.owQty : it.ow;
+        const parsedOw = rawOw === undefined || rawOw === null || rawOw === "" || String(rawOw).trim().toLowerCase() === "yes" || String(rawOw).trim().toLowerCase() === "no" ? 0 : Number(rawOw);
+        const owNum = Number.isFinite(parsedOw) && parsedOw >= 0 ? parsedOw : 0;
+        const rplcNum = Math.max(0, qtyRecv - owNum);
         lineRows.push({
           "Replacement No": b.replacementNo,
           "Party Name": b.partyName,
@@ -272,7 +275,8 @@ export default function AdminMergeCompareView({
           "Category": it.category || "",
           "Customer Qty": custQty,
           "Qty Received": qtyRecv,
-          "OW": owVal,
+          "OW": owNum,
+          "RPLC": rplcNum,
           "Remarks": it.remarks || ""
         });
 
@@ -283,15 +287,15 @@ export default function AdminMergeCompareView({
             "Category": it.category || "General",
             "Customer Qty": 0,
             "Qty Received": 0,
-            "OW (Yes) Qty": 0,
-            "OW (No) Qty": 0
+            "OW": 0,
+            "RPLC": 0
           });
         }
         const entry = summaryMap.get(key);
         entry["Customer Qty"] += Number(custQty) || 0;
         entry["Qty Received"] += qtyRecv;
-        if (owVal === "Yes") entry["OW (Yes) Qty"] += qtyRecv;
-        else entry["OW (No) Qty"] += qtyRecv;
+        entry["OW"] += owNum;
+        entry["RPLC"] += rplcNum;
       }
     }
 
@@ -425,8 +429,8 @@ export default function AdminMergeCompareView({
         "Pending Store Qty": r.pendingStoreQty,
         "Taken-In Customer Qty": r.takenInCustomerQty ?? 0,
         "Taken-In Qty Received": r.takenInTotalQty ?? 0,
-        "Taken-In OW (Yes)": r.takenInOwYesQty ?? 0,
-        "Taken-In OW (No)": r.takenInOwNoQty ?? 0,
+        "Taken-In OW": r.takenInOwQty ?? 0,
+        "Taken-In RPLC": r.takenInRplcQty ?? 0,
         "Return Total Qty": r.returnTotalQty,
         "IMS Net Stock": r.imsNetStock,
         "IMS Inward": r.imsInward,
@@ -897,7 +901,7 @@ export default function AdminMergeCompareView({
                     <th>Pending Store</th>
                     <th>Taken-In Cust.</th>
                     <th>Taken-In Recv.</th>
-                    <th>OW (Yes / No)</th>
+                    <th>OW / RPLC</th>
                     <th>Return Total</th>
                     <th>IMS Net Stock</th>
                   </tr>
@@ -905,7 +909,7 @@ export default function AdminMergeCompareView({
                 <tbody>
                   {filteredStockRows.length === 0 ? (
                     <tr>
-                      <td colSpan={10} style={{ textAlign: "center", color: "var(--text-muted)", padding: "24px" }}>
+                      <td colSpan={11} style={{ textAlign: "center", color: "var(--text-muted)", padding: "24px" }}>
                         No return items found to compare.
                       </td>
                     </tr>
@@ -927,9 +931,9 @@ export default function AdminMergeCompareView({
                         <td style={{ color: "#38bdf8", fontWeight: 700 }}>{r.takenInCustomerQty ?? 0}</td>
                         <td style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInTotalQty ?? 0}</td>
                         <td>
-                          <span style={{ color: "#fbbf24", fontWeight: 700 }}>{r.takenInOwYesQty ?? 0}</span>
+                          <span style={{ color: "#fbbf24", fontWeight: 700 }}>{r.takenInOwQty ?? 0}</span>
                           {" / "}
-                          <span style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInOwNoQty ?? 0}</span>
+                          <span style={{ color: "#10b981", fontWeight: 700 }}>{r.takenInRplcQty ?? 0}</span>
                         </td>
                         <td style={{ fontWeight: 800 }}>{r.returnTotalQty}</td>
                         <td style={{ fontWeight: 700, color: "#38bdf8" }}>{r.imsNetStock}</td>
