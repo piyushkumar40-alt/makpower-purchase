@@ -33,6 +33,8 @@ export default function ReturnRejectionWorkspace({
   const [sseConnected, setSseConnected] = useState(false);
   const [loadError, setLoadError] = useState("");
   const sseRef = useRef(null);
+  const sseRefreshTimerRef = useRef(null);
+  const lastSelfAutosaveRef = useRef({ batchId: "", ts: 0 });
 
   const getToken = useCallback(() => {
     return currentUser?.returnToken || localStorage.getItem("ret_sys_token") || "";
@@ -122,7 +124,17 @@ export default function ReturnRejectionWorkspace({
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === "RETURN_UPDATE") {
-          loadSystemData(true);
+          const isSelfDraftEcho =
+            (msg.action === "DRAFT_CREATED" || msg.action === "DRAFT_UPDATED") &&
+            msg.batchId &&
+            msg.batchId === lastSelfAutosaveRef.current.batchId &&
+            Date.now() - lastSelfAutosaveRef.current.ts < 2500;
+          if (isSelfDraftEcho) return;
+          if (sseRefreshTimerRef.current) clearTimeout(sseRefreshTimerRef.current);
+          sseRefreshTimerRef.current = setTimeout(() => {
+            sseRefreshTimerRef.current = null;
+            loadSystemData(true);
+          }, 450);
         }
       } catch {
         // ignore keepalive
@@ -133,25 +145,40 @@ export default function ReturnRejectionWorkspace({
     return () => {
       cancelled = true;
       clearTimeout(t);
+      if (sseRefreshTimerRef.current) {
+        clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
       es.close();
       sseRef.current = null;
       setSseConnected(false);
     };
   }, [currentUser, isSuperAdmin, getToken, loadSystemData]);
 
-  const handleSaveBatch = async ({ id, action, payload }) => {
+  const handleSaveBatch = async ({ id, action, payload, autosave = false }) => {
     try {
       const url = id ? `/api/returns/batches/${encodeURIComponent(id)}` : "/api/returns/batches";
       const method = id ? "PUT" : "POST";
       const res = await authFetch(url, {
         method,
-        body: JSON.stringify({ ...payload, action })
+        body: JSON.stringify({ ...payload, action, ...(autosave ? { autosave: true } : {}) })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        return { success: false, error: data.error || "Save failed." };
+        return { success: false, status: res.status, error: data.error || "Save failed." };
       }
-      await loadSystemData(true);
+      if (autosave && data.batch) {
+        lastSelfAutosaveRef.current = { batchId: data.batch.id, ts: Date.now() };
+        setBatches(prev => {
+          const exists = prev.some(b => b.id === data.batch.id);
+          if (exists) {
+            return prev.map(b => (b.id === data.batch.id ? data.batch : b));
+          }
+          return [data.batch, ...prev];
+        });
+      } else {
+        await loadSystemData(true);
+      }
       return { success: true, batch: data.batch };
     } catch (err) {
       return { success: false, error: err.message || "Save failed." };

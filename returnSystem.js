@@ -1106,6 +1106,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
 
   async function validateAndNormalizeBatchPayload(body, requireAtLeastOneItem = false) {
     const masters = await fetchExistingDbMasters();
+    const isDraftMode = !requireAtLeastOneItem && body.action !== "append" && body.action !== "admin_update";
 
     const partyMap = new Map();
     for (const p of masters.parties) {
@@ -1121,13 +1122,16 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const resolverMaps = buildItemResolverMaps(masters);
 
     const rawParty = String(body.partyName || "").trim();
-    const canonicalParty = partyMap.get(rawParty.toLowerCase());
-    if (!canonicalParty) {
-      return {
-        error: rawParty
-          ? `Party "${rawParty}" was not found. Select a Party Name from the list or add it via "+ New Party".`
-          : "Party Name is required."
-      };
+    let canonicalParty = "";
+    if (rawParty) {
+      canonicalParty = partyMap.get(rawParty.toLowerCase()) || "";
+      if (!canonicalParty) {
+        return {
+          error: `Party "${rawParty}" was not found. Select a Party Name from the list or add it via "+ New Party".`
+        };
+      }
+    } else if (!isDraftMode) {
+      return { error: "Party Name is required." };
     }
 
     const replacementNo = String(body.replacementNo || "").trim();
@@ -1135,13 +1139,18 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       return { error: "Replacement No is required." };
     }
 
-    const parcelQty = Number(body.parcelQty);
-    if (!Number.isFinite(parcelQty) || parcelQty <= 0) {
-      return { error: "Parcel / Carton Qty must be greater than 0." };
+    const rawParcelEmpty = body.parcelQty === "" || body.parcelQty === null || body.parcelQty === undefined;
+    const parcelQty = rawParcelEmpty && isDraftMode ? 0 : Number(body.parcelQty);
+    if (!Number.isFinite(parcelQty) || (isDraftMode ? parcelQty < 0 : parcelQty <= 0)) {
+      return {
+        error: isDraftMode
+          ? "Parcel / Carton Qty cannot be negative."
+          : "Parcel / Carton Qty must be greater than 0."
+      };
     }
 
     const receiveDate = String(body.receiveDate || "").trim();
-    if (!receiveDate) {
+    if (!receiveDate && !isDraftMode) {
       return { error: "Receive Date is required." };
     }
 
@@ -1156,9 +1165,13 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     const normalizedItems = [];
     for (let idx = 0; idx < rawItems.length; idx++) {
       const row = rawItems[idx] || {};
+      const rawItemName = String(row.itemName || "").trim();
+      const rawDisplayName = String(row.displayItemName || "").trim();
+      if (isDraftMode && !rawItemName && !rawDisplayName) {
+        continue;
+      }
       const resolved = resolveBatchItemInput(row, resolverMaps);
       if (!resolved) {
-        const rawItemName = String(row.itemName || "").trim();
         return {
           error: rawItemName
             ? `Row ${idx + 1}: FG Item "${rawItemName}" was not found. Select an FG Item from the list or add it via "+ New Item".`
@@ -1167,7 +1180,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       }
 
       const { matchedItem, aliasName, displayItemName } = resolved;
-      const allowZeroDraftQty = !requireAtLeastOneItem && body.action !== "append" && body.action !== "admin_update";
+      const allowZeroDraftQty = isDraftMode;
 
       const rawCustEmpty = row.customerQty === "" || row.customerQty === null || row.customerQty === undefined;
       const customerQty = rawCustEmpty ? null : Number(row.customerQty);
@@ -1190,7 +1203,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
       if (!Number.isFinite(owQty) || owQty < 0) {
         return { error: `Row ${idx + 1} (${displayItemName}): OW Qty cannot be negative.` };
       }
-      if (qtyReceived > 0 && owQty > qtyReceived) {
+      if (!isDraftMode && qtyReceived > 0 && owQty > qtyReceived) {
         return { error: `Row ${idx + 1} (${displayItemName}): OW Qty (${owQty}) cannot exceed Qty Received (${qtyReceived}).` };
       }
       const rplcQty = Math.max(0, qtyReceived - owQty);
@@ -1211,7 +1224,7 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         ow: String(owQty),
         condition: String(row.condition || "").trim(),
         remarks: String(row.remarks || "").trim(),
-        sortOrder: idx + 1
+        sortOrder: normalizedItems.length + 1
       });
     }
 
@@ -1755,7 +1768,8 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
     try {
       const { id } = req.params;
       const isAdmin = Boolean(req.returnUser?.isSuperAdmin);
-      const isFinalSubmit = req.body?.action === "submit";
+      const isAutosave = Boolean(req.body?.autosave);
+      const isFinalSubmit = !isAutosave && req.body?.action === "submit";
       const validation = await validateAndNormalizeBatchPayload(req.body || {}, isFinalSubmit);
       if (validation.error) {
         return res.status(400).json({ success: false, error: validation.error });
@@ -1777,6 +1791,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           if (!existing) {
             await client.query("ROLLBACK");
             return res.status(404).json({ success: false, error: "Return entry not found." });
+          }
+
+          if (isAutosave && existing.status !== "draft") {
+            await client.query("ROLLBACK");
+            return res.status(409).json({
+              success: false,
+              error: "This entry has already been finalized. Autosave stopped."
+            });
           }
 
           const existingItemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1`, [id]);
@@ -1888,6 +1910,12 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           return res.status(404).json({ success: false, error: "Return entry not found." });
         }
         const existing = data.returnBatches[idx];
+        if (isAutosave && existing.status !== "draft") {
+          return res.status(409).json({
+            success: false,
+            error: "This entry has already been finalized. Autosave stopped."
+          });
+        }
         const existingItems = data.returnBatchItems.filter(it => it.batchId === id);
         const permCheck = validateBatchUpdatePermissions({
           isAdmin,
@@ -1991,6 +2019,18 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             await client.query("ROLLBACK");
             return res.status(400).json({ success: false, error: "Entry is already submitted." });
           }
+          if (!String(existing.partyName || "").trim()) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Party Name is required before Final Submit. Open Draft to complete it." });
+          }
+          if (!(Number(existing.parcelQty) > 0)) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Parcel / Carton Qty must be greater than 0 before Final Submit. Open Draft to complete it." });
+          }
+          if (!String(existing.receiveDate || "").trim()) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ success: false, error: "Receive Date is required before Final Submit. Open Draft to complete it." });
+          }
           const itemsRes = await client.query(`SELECT * FROM return_batch_items WHERE "batchId" = $1 ORDER BY "sortOrder" ASC NULLS LAST, "addedAt" ASC, "id" ASC`, [id]);
           if (itemsRes.rows.length === 0) {
             await client.query("ROLLBACK");
@@ -2002,6 +2042,14 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
             return res.status(400).json({
               success: false,
               error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty Received > 0 before Final Submit. Open Draft to add Qty Received.`
+            });
+          }
+          const badOwItem = itemsRes.rows.find(r => Number(parseNumericOwQty(r.owQty, r.ow) || 0) > Number(r.qtyReceived ?? r.qty));
+          if (badOwItem) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+              success: false,
+              error: `Item "${badOwItem.displayItemName || badOwItem.itemName}": OW Qty cannot exceed Qty Received. Open Draft to fix it.`
             });
           }
           const updRes = await client.query(
@@ -2029,6 +2077,16 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
         if (data.returnBatches[idx].status !== "draft") {
           return res.status(400).json({ success: false, error: "Entry is already submitted." });
         }
+        const localExisting = data.returnBatches[idx];
+        if (!String(localExisting.partyName || "").trim()) {
+          return res.status(400).json({ success: false, error: "Party Name is required before Final Submit. Open Draft to complete it." });
+        }
+        if (!(Number(localExisting.parcelQty) > 0)) {
+          return res.status(400).json({ success: false, error: "Parcel / Carton Qty must be greater than 0 before Final Submit. Open Draft to complete it." });
+        }
+        if (!String(localExisting.receiveDate || "").trim()) {
+          return res.status(400).json({ success: false, error: "Receive Date is required before Final Submit. Open Draft to complete it." });
+        }
         itemRows = data.returnBatchItems.filter(it => it.batchId === id);
         if (itemRows.length === 0) {
           return res.status(400).json({ success: false, error: "Add at least one item before Final Submit." });
@@ -2038,6 +2096,13 @@ export function createReturnSystemRouter({ getPool, isPg, readLocalJson, writeLo
           return res.status(400).json({
             success: false,
             error: `Item "${zeroQtyItem.displayItemName || zeroQtyItem.itemName}" needs Qty Received > 0 before Final Submit. Open Draft to add Qty Received.`
+          });
+        }
+        const badOwItem = itemRows.find(r => Number(parseNumericOwQty(r.owQty, r.ow) || 0) > Number(r.qtyReceived ?? r.qty));
+        if (badOwItem) {
+          return res.status(400).json({
+            success: false,
+            error: `Item "${badOwItem.displayItemName || badOwItem.itemName}": OW Qty cannot exceed Qty Received. Open Draft to fix it.`
           });
         }
         updatedBatch = {

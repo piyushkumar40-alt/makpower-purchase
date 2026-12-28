@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import {
   Plus, Save, Send, Trash2, Edit3, ChevronDown, ChevronRight,
   PackageCheck, Clock, Search, Download, CheckCircle2,
@@ -62,6 +62,68 @@ function parseOwInputValue(rawOwQty, rawLegacyOw) {
 
 function calcRplcQty(qtyReceived, owQty) {
   return Math.max(0, (Number(qtyReceived) || 0) - (Number(owQty) || 0));
+}
+
+function formatSavedClockTime(date = new Date()) {
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function buildDraftSavePayload(hdr, rows, idMap = null) {
+  const sentClientIds = [];
+  const items = [];
+  for (const r of rows || []) {
+    if (!r) continue;
+    const rawName = String(r.itemName || "").trim();
+    const rawDisp = String(r.displayItemName || "").trim();
+    if (!rawName && !rawDisp) continue;
+    const clientId = r.id;
+    const mappedId = idMap && clientId ? idMap.get(clientId) : undefined;
+    const resolvedId = mappedId || (String(clientId || "").startsWith("tmp-") ? undefined : clientId);
+    const qtyRecv = r.qtyReceived === "" || r.qtyReceived === null || r.qtyReceived === undefined ? 0 : Number(r.qtyReceived);
+    const custQty = r.customerQty === "" || r.customerQty === null || r.customerQty === undefined ? null : Number(r.customerQty);
+    const owNum = r.owQty === "" || r.owQty === null || r.owQty === undefined ? 0 : Number(r.owQty) || 0;
+    sentClientIds.push(clientId);
+    items.push({
+      id: resolvedId,
+      itemName: r.itemName,
+      aliasName: r.aliasName || "",
+      displayItemName: r.displayItemName || r.itemName,
+      category: r.category,
+      customerQty: custQty,
+      qtyReceived: qtyRecv,
+      qty: qtyRecv,
+      owQty: owNum,
+      rplcQty: calcRplcQty(qtyRecv, owNum),
+      remarks: r.remarks || ""
+    });
+  }
+  const rawParcel = hdr?.parcelQty;
+  const parcelQty = rawParcel === "" || rawParcel === null || rawParcel === undefined ? 0 : Number(rawParcel);
+  const payload = {
+    partyName: String(hdr?.partyName || "").trim(),
+    replacementNo: String(hdr?.replacementNo || "").trim(),
+    parcelQty: Number.isFinite(parcelQty) ? parcelQty : 0,
+    receiveDate: String(hdr?.receiveDate || "").trim(),
+    openDate: String(hdr?.openDate || "").trim(),
+    openTime: String(hdr?.openTime || "").trim(),
+    items
+  };
+  const signature = JSON.stringify({
+    ...payload,
+    items: payload.items.map(it => ({
+      itemName: it.itemName,
+      aliasName: it.aliasName,
+      displayItemName: it.displayItemName,
+      category: it.category,
+      customerQty: it.customerQty,
+      qtyReceived: it.qtyReceived,
+      qty: it.qty,
+      owQty: it.owQty,
+      rplcQty: it.rplcQty,
+      remarks: it.remarks
+    }))
+  });
+  return { payload, sentClientIds, signature };
 }
 
 function createEmptyItemDraft() {
@@ -198,6 +260,283 @@ export default function ReturnDepartmentView({
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [autosaveState, setAutosaveState] = useState(() =>
+    initialBatch?.id && initialBatch?.status === "draft"
+      ? { status: "saved", text: "Auto-saved", time: "" }
+      : { status: "idle", text: "Auto-save ready", time: "" }
+  );
+  const isAutosaveEnabled = pageMode === "create" && !isPostSubmitAppendMode && !isAdminEditingFinalized;
+  const editingBatchIdRef = useRef(initialBatch?.id || null);
+  const editingBatchStatusRef = useRef(initialBatch?.status || null);
+  const isAutosaveEnabledRef = useRef(isAutosaveEnabled);
+  const autosaveInFlightRef = useRef(false);
+  const autosavePendingRef = useRef(false);
+  const autosavePromiseRef = useRef(null);
+  const autosaveTimerRef = useRef(null);
+  const autosaveSuppressedRef = useRef(false);
+  const persistedItemIdMapRef = useRef(new Map());
+  const latestSnapshotRef = useRef({ header, draftItems });
+  const batchesRef = useRef(batches);
+  const onSaveBatchRef = useRef(onSaveBatch);
+  const isMountedRef = useRef(true);
+  const lastSavedSignatureRef = useRef(
+    initialBatch
+      ? buildDraftSavePayload(
+          {
+            partyName: initialBatch.partyName || "",
+            replacementNo: initialBatch.replacementNo || "",
+            parcelQty: String(initialBatch.parcelQty ?? ""),
+            receiveDate: initialBatch.receiveDate || "",
+            openDate: initialBatch.openDate || "",
+            openTime: initialBatch.openTime || ""
+          },
+          (initialBatch.items || []).map(it => ({
+            id: it.id,
+            itemName: it.itemName,
+            aliasName: it.aliasName || "",
+            displayItemName: it.displayItemName || it.itemName,
+            category: it.category || "",
+            customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
+            qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
+            owQty: parseOwInputValue(it.owQty, it.ow),
+            remarks: it.remarks || ""
+          }))
+        ).signature
+      : ""
+  );
+
+  useEffect(() => {
+    latestSnapshotRef.current = { header, draftItems };
+  }, [header, draftItems]);
+
+  useEffect(() => {
+    editingBatchIdRef.current = editingBatchId;
+    editingBatchStatusRef.current = editingBatchStatus;
+  }, [editingBatchId, editingBatchStatus]);
+
+  useEffect(() => {
+    isAutosaveEnabledRef.current = isAutosaveEnabled;
+  }, [isAutosaveEnabled]);
+
+  useEffect(() => {
+    batchesRef.current = batches;
+  }, [batches]);
+
+  useEffect(() => {
+    onSaveBatchRef.current = onSaveBatch;
+  }, [onSaveBatch]);
+
+  const runAutosave = useCallback(function executeAutosave() {
+    if (!isAutosaveEnabledRef.current || autosaveSuppressedRef.current) return Promise.resolve();
+    if (!onSaveBatchRef.current) return Promise.resolve();
+    if (autosaveInFlightRef.current) {
+      autosavePendingRef.current = true;
+      return autosavePromiseRef.current || Promise.resolve();
+    }
+
+    const { header: snapHeader, draftItems: snapItems } = latestSnapshotRef.current;
+    const cleanRepNo = String(snapHeader?.replacementNo || "").trim();
+    if (!cleanRepNo) {
+      if (isMountedRef.current) {
+        setAutosaveState(
+          editingBatchIdRef.current
+            ? { status: "waiting", text: "Enter Replacement No to auto-save", time: "" }
+            : { status: "idle", text: "Enter Replacement No to auto-save", time: "" }
+        );
+      }
+      return Promise.resolve();
+    }
+
+    const duplicate = (batchesRef.current || []).find(
+      b =>
+        b.id !== editingBatchIdRef.current &&
+        String(b.replacementNo || "").trim().toLowerCase() === cleanRepNo.toLowerCase()
+    );
+    if (duplicate) {
+      if (isMountedRef.current) {
+        setAutosaveState({ status: "error", text: `Duplicate Replacement No "${cleanRepNo}"`, time: "" });
+      }
+      return Promise.resolve();
+    }
+
+    const rawParcel = snapHeader?.parcelQty;
+    if (rawParcel !== "" && rawParcel !== null && rawParcel !== undefined) {
+      const pNum = Number(rawParcel);
+      if (!Number.isFinite(pNum) || pNum < 0) {
+        if (isMountedRef.current) {
+          setAutosaveState({ status: "error", text: "Parcel Qty cannot be negative", time: "" });
+        }
+        return Promise.resolve();
+      }
+    }
+
+    const { payload, sentClientIds, signature } = buildDraftSavePayload(
+      snapHeader,
+      snapItems,
+      persistedItemIdMapRef.current
+    );
+
+    if (signature === lastSavedSignatureRef.current && editingBatchIdRef.current) {
+      return Promise.resolve();
+    }
+
+    autosaveInFlightRef.current = true;
+    autosavePendingRef.current = false;
+    if (isMountedRef.current) {
+      setAutosaveState(prev => ({ ...prev, status: "saving", text: "Saving..." }));
+    }
+
+    const p = (async () => {
+      try {
+        const res = await onSaveBatchRef.current({
+          id: editingBatchIdRef.current,
+          action: "draft",
+          payload,
+          autosave: true
+        });
+        if (!res?.success) {
+          if (res?.status === 409) {
+            autosaveSuppressedRef.current = true;
+            if (isMountedRef.current) {
+              setAutosaveState({ status: "error", text: "Finalized elsewhere — auto-save paused", time: "" });
+            }
+          } else if (isMountedRef.current) {
+            setAutosaveState({ status: "error", text: res?.error || "Auto-save failed", time: "" });
+          }
+          return;
+        }
+        if (res.batch) {
+          lastSavedSignatureRef.current = signature;
+          if (Array.isArray(res.batch.items)) {
+            for (let i = 0; i < sentClientIds.length; i++) {
+              const cid = sentClientIds[i];
+              const sid = res.batch.items[i]?.id;
+              if (cid && sid) {
+                persistedItemIdMapRef.current.set(cid, sid);
+              }
+            }
+          }
+          if (!editingBatchIdRef.current) {
+            editingBatchIdRef.current = res.batch.id;
+            editingBatchStatusRef.current = res.batch.status || "draft";
+            if (isMountedRef.current) {
+              setEditingBatchId(res.batch.id);
+              setEditingBatchStatus(res.batch.status || "draft");
+            }
+          }
+          if (isMountedRef.current) {
+            setAutosaveState({ status: "saved", text: "Saved", time: formatSavedClockTime() });
+          }
+        }
+      } catch (err) {
+        if (isMountedRef.current) {
+          setAutosaveState({ status: "error", text: err?.message || "Auto-save failed", time: "" });
+        }
+      } finally {
+        autosaveInFlightRef.current = false;
+        autosavePromiseRef.current = null;
+        if (autosavePendingRef.current && !autosaveSuppressedRef.current && isAutosaveEnabledRef.current) {
+          autosavePendingRef.current = false;
+          executeAutosave();
+        }
+      }
+    })();
+
+    autosavePromiseRef.current = p;
+    return p;
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+        if (isAutosaveEnabledRef.current && !autosaveSuppressedRef.current) {
+          runAutosave();
+        }
+      }
+    };
+  }, [runAutosave]);
+
+  const flushAutosaveNow = async () => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    if (!isAutosaveEnabledRef.current || autosaveSuppressedRef.current) return;
+    await runAutosave();
+  };
+
+  useEffect(() => {
+    if (!isAutosaveEnabled || autosaveSuppressedRef.current) return;
+    const cleanRepNo = String(header.replacementNo || "").trim();
+    if (!cleanRepNo) {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      setAutosaveState({ status: editingBatchIdRef.current ? "waiting" : "idle", text: "Enter Replacement No to auto-save", time: "" });
+      return;
+    }
+
+    const { signature } = buildDraftSavePayload(header, draftItems, persistedItemIdMapRef.current);
+    if (signature === lastSavedSignatureRef.current && editingBatchIdRef.current) return;
+
+    const duplicate = (batchesRef.current || []).find(
+      b =>
+        b.id !== editingBatchIdRef.current &&
+        String(b.replacementNo || "").trim().toLowerCase() === cleanRepNo.toLowerCase()
+    );
+    if (duplicate) {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      setAutosaveState({ status: "error", text: `Duplicate Replacement No "${cleanRepNo}"`, time: "" });
+      return;
+    }
+
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = setTimeout(() => {
+      autosaveTimerRef.current = null;
+      runAutosave();
+    }, 300);
+
+    return () => {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [isAutosaveEnabled, header, draftItems, runAutosave]);
+
+  useEffect(() => {
+    if (!isAutosaveEnabled) return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        if (autosaveTimerRef.current) {
+          clearTimeout(autosaveTimerRef.current);
+          autosaveTimerRef.current = null;
+        }
+        runAutosave();
+      }
+    };
+    const handleBeforeUnload = () => {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      runAutosave();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isAutosaveEnabled, runAutosave]);
 
   const editableDraftItems = useMemo(() => draftItems.filter(r => !r.locked), [draftItems]);
   const selectedIdSet = useMemo(() => {
@@ -447,6 +786,16 @@ export default function ReturnDepartmentView({
   ]);
 
   const resetForm = () => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    autosavePendingRef.current = false;
+    autosaveSuppressedRef.current = false;
+    persistedItemIdMapRef.current = new Map();
+    lastSavedSignatureRef.current = "";
+    editingBatchIdRef.current = null;
+    editingBatchStatusRef.current = null;
     setEditingBatchId(null);
     setEditingBatchStatus(null);
     setHeader(createEmptyHeader());
@@ -461,34 +810,45 @@ export default function ReturnDepartmentView({
     setItemInput(createEmptyItemDraft());
     setFormError("");
     setFormSuccess("");
+    setAutosaveState({ status: "idle", text: "Enter Replacement No to auto-save", time: "" });
   };
 
   const handleOpenDraftForEdit = (batch) => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    autosavePendingRef.current = false;
+    autosaveSuppressedRef.current = false;
+    persistedItemIdMapRef.current = new Map();
+    editingBatchIdRef.current = batch.id;
+    editingBatchStatusRef.current = batch.status || "draft";
     setEditingBatchId(batch.id);
     setEditingBatchStatus(batch.status || "draft");
-    setHeader({
+    const nextHeader = {
       partyName: batch.partyName || "",
       replacementNo: batch.replacementNo || "",
       parcelQty: String(batch.parcelQty ?? ""),
       receiveDate: batch.receiveDate || "",
       openDate: batch.openDate || "",
       openTime: batch.openTime || ""
-    });
+    };
+    setHeader(nextHeader);
     const lockOldItems = Boolean(batch.status === "submitted" && !isSuperAdmin);
-    setDraftItems(
-      (batch.items || []).map(it => ({
-        id: it.id,
-        itemName: it.itemName,
-        aliasName: it.aliasName || "",
-        displayItemName: it.displayItemName || it.itemName,
-        category: it.category || "",
-        customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
-        qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
-        owQty: parseOwInputValue(it.owQty, it.ow),
-        remarks: it.remarks || "",
-        locked: lockOldItems
-      }))
-    );
+    const nextItems = (batch.items || []).map(it => ({
+      id: it.id,
+      itemName: it.itemName,
+      aliasName: it.aliasName || "",
+      displayItemName: it.displayItemName || it.itemName,
+      category: it.category || "",
+      customerQty: it.customerQty === null || it.customerQty === undefined || it.customerQty === "" ? "" : Number(it.customerQty),
+      qtyReceived: Number(it.qtyReceived ?? it.qty) || 0,
+      owQty: parseOwInputValue(it.owQty, it.ow),
+      remarks: it.remarks || "",
+      locked: lockOldItems
+    }));
+    lastSavedSignatureRef.current = buildDraftSavePayload(nextHeader, nextItems).signature;
+    setDraftItems(nextItems);
     setItemInput(createEmptyItemDraft());
     setInsertAtIndex(null);
     setSelectedRowIds([]);
@@ -499,6 +859,11 @@ export default function ReturnDepartmentView({
     lastSelectedIdxRef.current = null;
     setFormError("");
     setFormSuccess("");
+    setAutosaveState(
+      batch.status === "draft"
+        ? { status: "saved", text: "Auto-saved", time: "" }
+        : { status: "idle", text: "Auto-save paused", time: "" }
+    );
     if (onNavigatePage) {
       onNavigatePage("create", batch.id);
     }
@@ -1130,19 +1495,24 @@ export default function ReturnDepartmentView({
     }
   };
 
-  const validateHeader = () => {
-    if (!header.partyName) return "Party Name is required (select from existing database).";
+  const validateHeader = (isDraftMode = false) => {
     const cleanRepNo = String(header.replacementNo || "").trim();
     if (!cleanRepNo) return "Replacement No is required.";
     const duplicate = (batches || []).find(
-      b => b.id !== editingBatchId && String(b.replacementNo || "").trim().toLowerCase() === cleanRepNo.toLowerCase()
+      b => b.id !== editingBatchIdRef.current && String(b.replacementNo || "").trim().toLowerCase() === cleanRepNo.toLowerCase()
     );
     if (duplicate) {
       return `Replacement No "${cleanRepNo}" already exists. Replacement No must be unique.`;
     }
-    const pQty = Number(header.parcelQty);
-    if (!Number.isFinite(pQty) || pQty <= 0) return "Parcel / Carton Qty must be greater than 0.";
-    if (!header.receiveDate) return "Receive Date is required.";
+    if (!isDraftMode) {
+      if (!header.partyName) return "Party Name is required (select from existing database).";
+      const pQty = Number(header.parcelQty);
+      if (!Number.isFinite(pQty) || pQty <= 0) return "Parcel / Carton Qty must be greater than 0.";
+      if (!header.receiveDate) return "Receive Date is required.";
+    } else if (header.parcelQty !== "" && header.parcelQty !== null && header.parcelQty !== undefined) {
+      const pQty = Number(header.parcelQty);
+      if (!Number.isFinite(pQty) || pQty < 0) return "Parcel / Carton Qty cannot be negative.";
+    }
     return null;
   };
 
@@ -1184,7 +1554,15 @@ export default function ReturnDepartmentView({
   const handleSave = async (actionMode) => {
     setFormError("");
     setFormSuccess("");
-    const headerErr = validateHeader();
+    const isDraftMode = actionMode === "draft";
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    if (autosavePromiseRef.current) {
+      await autosavePromiseRef.current;
+    }
+    const headerErr = validateHeader(isDraftMode);
     if (headerErr) {
       setFormError(headerErr);
       return;
@@ -1218,23 +1596,27 @@ export default function ReturnDepartmentView({
       }
     }
 
-    const blankRowIdx = itemsToSave.findIndex(r => !String(r.itemName || "").trim());
-    if (blankRowIdx !== -1) {
-      setFormError(`Row ${blankRowIdx + 1}: Select an FG Item Name or remove the empty row before saving.`);
-      setTimeout(() => tableCellRefs.current[`${blankRowIdx}:itemName`]?.focus(), 10);
-      return;
-    }
+    if (!isDraftMode) {
+      const blankRowIdx = itemsToSave.findIndex(r => !String(r.itemName || "").trim());
+      if (blankRowIdx !== -1) {
+        setFormError(`Row ${blankRowIdx + 1}: Select an FG Item Name or remove the empty row before saving.`);
+        setTimeout(() => tableCellRefs.current[`${blankRowIdx}:itemName`]?.focus(), 10);
+        return;
+      }
 
-    const badOwIdx = itemsToSave.findIndex(r => {
-      const recv = Number(r.qtyReceived) || 0;
-      const owN = Number(r.owQty) || 0;
-      return owN < 0 || (recv > 0 && owN > recv);
-    });
-    if (badOwIdx !== -1) {
-      const badRow = itemsToSave[badOwIdx];
-      setFormError(`Row ${badOwIdx + 1} (${badRow.displayItemName || badRow.itemName}): OW Qty cannot be negative or exceed Qty Received.`);
-      setTimeout(() => tableCellRefs.current[`${badOwIdx}:owQty`]?.focus(), 10);
-      return;
+      const badOwIdx = itemsToSave.findIndex(r => {
+        const recv = Number(r.qtyReceived) || 0;
+        const owN = Number(r.owQty) || 0;
+        return owN < 0 || (recv > 0 && owN > recv);
+      });
+      if (badOwIdx !== -1) {
+        const badRow = itemsToSave[badOwIdx];
+        setFormError(`Row ${badOwIdx + 1} (${badRow.displayItemName || badRow.itemName}): OW Qty cannot be negative or exceed Qty Received.`);
+        setTimeout(() => tableCellRefs.current[`${badOwIdx}:owQty`]?.focus(), 10);
+        return;
+      }
+    } else {
+      itemsToSave = itemsToSave.filter(r => String(r.itemName || "").trim() || String(r.displayItemName || "").trim());
     }
 
     if (actionMode === "submit") {
@@ -1251,43 +1633,21 @@ export default function ReturnDepartmentView({
       }
     }
 
+    const activeBatchId = editingBatchIdRef.current;
+    const { payload, signature } = buildDraftSavePayload(header, itemsToSave, persistedItemIdMapRef.current);
     setIsSaving(true);
     try {
       const res = await onSaveBatch({
-        id: editingBatchId,
+        id: activeBatchId,
         action: actionMode,
-        payload: {
-          partyName: header.partyName,
-          replacementNo: header.replacementNo.trim(),
-          parcelQty: Number(header.parcelQty),
-          receiveDate: header.receiveDate,
-          openDate: header.openDate,
-          openTime: header.openTime,
-          items: itemsToSave.map(r => {
-            const qtyRecv = r.qtyReceived === "" || r.qtyReceived === null || r.qtyReceived === undefined ? 0 : Number(r.qtyReceived);
-            const custQty = r.customerQty === "" || r.customerQty === null || r.customerQty === undefined ? null : Number(r.customerQty);
-            const owNum = r.owQty === "" || r.owQty === null || r.owQty === undefined ? 0 : Number(r.owQty) || 0;
-            return {
-              id: String(r.id || "").startsWith("tmp-") ? undefined : r.id,
-              itemName: r.itemName,
-              aliasName: r.aliasName || "",
-              displayItemName: r.displayItemName || r.itemName,
-              category: r.category,
-              customerQty: custQty,
-              qtyReceived: qtyRecv,
-              qty: qtyRecv,
-              owQty: owNum,
-              rplcQty: calcRplcQty(qtyRecv, owNum),
-              remarks: r.remarks
-            };
-          })
-        }
+        payload
       });
       if (!res.success) {
         setFormError(res.error || "Failed to save entry.");
         return;
       }
       if (actionMode === "submit") {
+        autosaveSuppressedRef.current = true;
         setFormSuccess(`Replacement #${header.replacementNo} final submitted and sent to Rejection Store!`);
         resetForm();
         if (onNavigatePage) onNavigatePage("home", null);
@@ -1297,11 +1657,15 @@ export default function ReturnDepartmentView({
             ? `New items added to Final Submitted Replacement #${header.replacementNo}.`
             : actionMode === "admin_update"
             ? `Admin changes saved for Replacement #${header.replacementNo}.`
-            : editingBatchId
+            : activeBatchId
             ? `Draft updated for Replacement #${header.replacementNo}. You have 5 days from Receive Date to finalize.`
             : `Saved as Draft for Replacement #${header.replacementNo}. Reopen anytime within 5 days to add more items or Final Submit.`;
         setFormSuccess(successLabel);
         if (res.batch) {
+          persistedItemIdMapRef.current = new Map();
+          lastSavedSignatureRef.current = signature;
+          editingBatchIdRef.current = res.batch.id;
+          editingBatchStatusRef.current = res.batch.status || "draft";
           setEditingBatchId(res.batch.id);
           setEditingBatchStatus(res.batch.status || "draft");
           const lockOldItems = Boolean(res.batch.status === "submitted" && !isSuperAdmin);
@@ -1322,6 +1686,9 @@ export default function ReturnDepartmentView({
           setItemInput(createEmptyItemDraft());
           setInsertAtIndex(null);
           setSelectedRowIds([]);
+          if (isDraftMode) {
+            setAutosaveState({ status: "saved", text: "Saved", time: formatSavedClockTime() });
+          }
         }
       }
     } finally {
@@ -1780,6 +2147,49 @@ export default function ReturnDepartmentView({
                       <ShieldCheck size={11} style={{ marginRight: "4px" }} /> Admin Full Edit
                     </span>
                   )}
+                  {isAutosaveEnabled && (
+                    <span
+                      className="badge"
+                      title="Every change saves automatically once Replacement No is entered"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        fontSize: "0.72rem",
+                        fontWeight: 700,
+                        background:
+                          autosaveState.status === "saved"
+                            ? "rgba(16, 185, 129, 0.14)"
+                            : autosaveState.status === "saving"
+                            ? "rgba(56, 189, 248, 0.16)"
+                            : autosaveState.status === "error"
+                            ? "rgba(239, 68, 68, 0.16)"
+                            : autosaveState.status === "waiting"
+                            ? "rgba(245, 158, 11, 0.16)"
+                            : "rgba(148, 163, 184, 0.14)",
+                        color:
+                          autosaveState.status === "saved"
+                            ? "#10b981"
+                            : autosaveState.status === "saving"
+                            ? "#38bdf8"
+                            : autosaveState.status === "error"
+                            ? "#f87171"
+                            : autosaveState.status === "waiting"
+                            ? "#fbbf24"
+                            : "var(--text-muted)"
+                      }}
+                    >
+                      {autosaveState.status === "saving" && <RefreshCw size={11} className="spin-animation" />}
+                      {autosaveState.status === "saved" && <CheckCircle2 size={11} />}
+                      {autosaveState.status === "error" && <AlertTriangle size={11} />}
+                      {(autosaveState.status === "idle" || autosaveState.status === "waiting") && <Clock size={11} />}
+                      <span>
+                        {autosaveState.status === "saved" && autosaveState.time
+                          ? `Saved ${autosaveState.time}`
+                          : autosaveState.text}
+                      </span>
+                    </span>
+                  )}
                 </h3>
                 <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
                   {isPostSubmitAppendMode
@@ -1830,7 +2240,10 @@ export default function ReturnDepartmentView({
                 <button
                   type="button"
                   className="btn btn-sm btn-secondary"
-                  onClick={() => onNavigatePage("home", null)}
+                  onClick={async () => {
+                    await flushAutosaveNow();
+                    onNavigatePage("home", null);
+                  }}
                 >
                   <ArrowLeft size={14} /> Back to Return Reports
                 </button>
@@ -2785,7 +3198,7 @@ export default function ReturnDepartmentView({
                           fontWeight: 700
                         }}
                       >
-                        <Save size={16} /> {editingBatchId ? "Update Draft" : "Save as Draft (Partial)"}
+                        <Save size={16} /> {editingBatchId ? "Save Draft Now" : "Save as Draft (Partial)"}
                       </button>
                       <button
                         type="button"
@@ -3304,9 +3717,9 @@ export default function ReturnDepartmentView({
                           </button>
                         </td>
                         <td style={{ fontWeight: 700, color: "var(--primary)" }}>{b.replacementNo}</td>
-                        <td style={{ fontWeight: 600 }}>{b.partyName}</td>
-                        <td>{b.parcelQty}</td>
-                        <td>{b.receiveDate}</td>
+                        <td style={{ fontWeight: 600 }}>{b.partyName || "—"}</td>
+                        <td>{Number(b.parcelQty) > 0 ? b.parcelQty : "—"}</td>
+                        <td>{b.receiveDate || "—"}</td>
                         <td>
                           <div>{b.openDate || "—"}</div>
                           <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{b.openTime || ""}</div>
@@ -3401,9 +3814,22 @@ export default function ReturnDepartmentView({
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-primary"
-                                  disabled={b.totalItemsCount === 0}
+                                  disabled={
+                                    b.totalItemsCount === 0 ||
+                                    !String(b.partyName || "").trim() ||
+                                    !(Number(b.parcelQty) > 0) ||
+                                    !String(b.receiveDate || "").trim()
+                                  }
                                   onClick={() => setConfirmSubmitModal({ mode: "existing", batch: b })}
-                                  title={b.totalItemsCount === 0 ? "Add at least 1 item first" : "Final Submit to Store"}
+                                  title={
+                                    !String(b.partyName || "").trim() ||
+                                    !(Number(b.parcelQty) > 0) ||
+                                    !String(b.receiveDate || "").trim()
+                                      ? "Open Draft to complete Party Name, Parcel Qty, and Receive Date"
+                                      : b.totalItemsCount === 0
+                                      ? "Add at least 1 item first"
+                                      : "Final Submit to Store"
+                                  }
                                   style={{ padding: "5px 10px", fontSize: "0.78rem", whiteSpace: "nowrap" }}
                                 >
                                   <Send size={13} /> Final Submit
