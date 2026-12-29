@@ -4167,6 +4167,63 @@ const cancelRequests = async (requestIds, reason = "") => {
     }
   };
 
+  const handleTransferAllPurchaserData = async (payload) => {
+    try {
+      const fullPayload = {
+        ...payload,
+        executedBy: {
+          id: currentUser?.id || "u-admin",
+          name: currentUser?.name || "Super Admin",
+          role: currentUser?.role || "superadmin"
+        }
+      };
+      const res = await postData("/api/purchasers/transfer-all", fullPayload);
+      if (res && res.success) {
+        if (payload.deactivateSource && payload.sourcePurchaserId) {
+          setUsers(prev => prev.map(u =>
+            u.id === payload.sourcePurchaserId ? { ...u, status: "inactive" } : u
+          ));
+        }
+
+        // Update local vendors immediately
+        if (Array.isArray(res.vendors)) {
+          setVendors(res.vendors);
+        }
+
+        // Force full database sync across requests, vendors, cargos, items, and users
+        const ts = Date.now();
+        try {
+          const [rRes, vRes, cRes, iRes, uRes] = await Promise.all([
+            fetch(`/api/requests?_t=${ts}`).then(r => r.ok ? r.json() : null).catch(() => null),
+            !Array.isArray(res.vendors) ? fetch(`/api/vendors?_t=${ts}`).then(r => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null),
+            fetch(`/api/cargos?_t=${ts}`).then(r => r.ok ? r.json() : null).catch(() => null),
+            fetch(`/api/items?_t=${ts}`).then(r => r.ok ? r.json() : null).catch(() => null),
+            fetch(`/api/users?_t=${ts}`).then(r => r.ok ? r.json() : null).catch(() => null)
+          ]);
+          if (Array.isArray(rRes)) setRequests(rRes.map(sanitizePurchasePunchFields));
+          if (Array.isArray(vRes)) setVendors(vRes);
+          if (Array.isArray(cRes)) setCargos(cRes);
+          if (Array.isArray(iRes)) setItems(iRes);
+          if (Array.isArray(uRes)) setUsers(uRes);
+        } catch (syncErr) {
+          console.warn("Post-transfer sync warning:", syncErr);
+        }
+
+        logSystemActivity(
+          "TRANSFER_ALL_PURCHASER_DATA",
+          res.message || `Transferred all purchaser data from ${res.sourcePurchaserName} to ${res.targetPurchaserName}`,
+          "User",
+          payload.sourcePurchaserId
+        );
+        return res;
+      }
+      return res || { success: false, error: "Failed to transfer purchaser data." };
+    } catch (err) {
+      console.error("handleTransferAllPurchaserData error:", err);
+      return { success: false, error: err.message };
+    }
+  };
+
   const addCargoCompany = async (name, location = "", phone = "", history = "") => {
     const trimmedName = name.trim();
     const existing = cargoCompanies.find(cc => cc.name.trim().toLowerCase() === trimmedName.toLowerCase());
@@ -5457,6 +5514,7 @@ const cancelRequests = async (requestIds, reason = "") => {
             onUpdateVendor={updateVendor}
             onRemoveVendor={removeVendor}
             onTransferVendor={handleTransferVendor}
+            onTransferAllPurchaserData={handleTransferAllPurchaserData}
             onAddCargoCompany={addCargoCompany}
             onUpdateCargoCompany={updateCargoCompany}
             onRemoveCargoCompany={removeCargoCompany}

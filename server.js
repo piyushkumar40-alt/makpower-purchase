@@ -5718,6 +5718,438 @@ app.post("/api/vendors/transfer", async (req, res) => {
   }
 });
 
+// 5.2 POST /api/purchasers/transfer-all - Atomically move ALL data (active, past/completed, cancelled orders, vendors, cargos, items) from one purchaser to another
+function cleanPurchaserPersonName(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/^(mr|mrs|ms|miss|dr|shri|smt)\.?\s+/i, "")
+    .trim();
+}
+
+function buildPurchaserMatchers(user) {
+  const userId = String(user?.id || "").trim().toLowerCase();
+  const userName = String(user?.name || "").trim().toLowerCase();
+  const cleanName = cleanPurchaserPersonName(user?.name);
+  const userEmail = String(user?.email || "").trim().toLowerCase();
+  const userRole = String(user?.role || "").trim().toLowerCase();
+
+  const isRahulMann = userRole === "rahul" ||
+    userId === "u-rahul" ||
+    userEmail === "rahul@makpowerindia.com" ||
+    (cleanName.includes("rahul") && cleanName.includes("mann"));
+
+  const isRahulKumar = !isRahulMann && (
+    userId === "u-rahul-kumar" ||
+    userId === "u-1787201271219" ||
+    (cleanName.includes("rahul") && cleanName.includes("kumar")) ||
+    userEmail.includes("rahulkumar")
+  );
+
+  const isHimanshi = userId === "u-himanshi" ||
+    userId === "u-1787024560912" ||
+    cleanName.includes("himanshi") ||
+    userEmail.includes("himanshi");
+
+  const isAnees = userId === "u-anees" ||
+    cleanName.includes("anees") ||
+    userEmail.includes("anees");
+
+  const requestTokens = new Set([userId, userName, cleanName].filter(Boolean));
+  const strictTokens = new Set([userId, userName, cleanName, userEmail].filter(Boolean));
+
+  if (isRahulKumar) {
+    ["u-rahul-kumar", "u-1787201271219", "u-rahul", "rahul", "rahul kumar"].forEach(t => requestTokens.add(t));
+    ["u-rahul-kumar", "u-1787201271219", "rahul kumar"].forEach(t => strictTokens.add(t));
+  }
+  if (isHimanshi) {
+    ["u-himanshi", "u-1787024560912", "himanshi", "himanshi wadhwa"].forEach(t => {
+      requestTokens.add(t);
+      strictTokens.add(t);
+    });
+  }
+  if (isAnees) {
+    ["u-anees", "anees"].forEach(t => {
+      requestTokens.add(t);
+      strictTokens.add(t);
+    });
+  }
+
+  const matchesRequestOrVendorToken = (val) => {
+    const raw = String(val || "").trim().toLowerCase();
+    if (!raw) return false;
+    const cleaned = cleanPurchaserPersonName(raw);
+    if (requestTokens.has(raw) || requestTokens.has(cleaned)) return true;
+    if (isRahulKumar && raw.includes("rahul") && !raw.includes("mann")) return true;
+    if (isHimanshi && raw.includes("himanshi")) return true;
+    if (isAnees && raw.includes("anees")) return true;
+    if (cleanName && cleanName.length >= 4 && (raw === cleanName || cleaned === cleanName)) return true;
+    return false;
+  };
+
+  const matchesStrictToken = (val) => {
+    const raw = String(val || "").trim().toLowerCase();
+    if (!raw) return false;
+    const cleaned = cleanPurchaserPersonName(raw);
+    if (strictTokens.has(raw) || strictTokens.has(cleaned)) return true;
+    return false;
+  };
+
+  return {
+    isRahulMann,
+    isRahulKumar,
+    isHimanshi,
+    isAnees,
+    matchesRequestOrVendorToken,
+    matchesStrictToken,
+    matchedTokensList: Array.from(requestTokens)
+  };
+}
+
+app.post("/api/purchasers/transfer-all", async (req, res) => {
+  const {
+    sourcePurchaserId,
+    targetPurchaserId,
+    transferVendors = true,
+    transferCargos = true,
+    transferItems = true,
+    transferEntryBy = true,
+    deactivateSource = false,
+    executedBy = {}
+  } = req.body || {};
+
+  if (!sourcePurchaserId || !targetPurchaserId) {
+    return res.status(400).json({ success: false, error: "sourcePurchaserId and targetPurchaserId are required." });
+  }
+  if (sourcePurchaserId === targetPurchaserId) {
+    return res.status(400).json({ success: false, error: "Source and destination purchaser cannot be the same." });
+  }
+
+  isOrderDataDirty = true;
+  invalidateStateCache();
+
+  const nowIso = new Date().toISOString();
+  const nowDisplay = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+
+  if (isPg) {
+    let client;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+
+      const usersRes = await client.query('SELECT * FROM users');
+      const allUsers = usersRes.rows || [];
+      const sourceUser = allUsers.find(u => u.id === sourcePurchaserId);
+      const targetUser = allUsers.find(u => u.id === targetPurchaserId);
+
+      if (!sourceUser) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ success: false, error: "Source purchaser account not found." });
+      }
+      if (!targetUser) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ success: false, error: "Destination purchaser account not found." });
+      }
+
+      const matchers = buildPurchaserMatchers(sourceUser);
+      if (matchers.isRahulMann) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          success: false,
+          error: "Rahul Mann (Accounts) cannot be bulk-transferred through the Purchaser Data Transfer tool."
+        });
+      }
+
+      // 1. Remap ALL requests (active, completed/past, cancelled)
+      const reqRes = await client.query('SELECT "id", "purchaserId", "isMaterialRec", "status", "entryBy" FROM requests');
+      const reqIdsToUpdate = [];
+      const entryByReqIdsToUpdate = [];
+      let activeCount = 0;
+      let completedCount = 0;
+      let cancelledCount = 0;
+
+      for (const r of (reqRes.rows || [])) {
+        if (matchers.matchesRequestOrVendorToken(r.purchaserId)) {
+          reqIdsToUpdate.push(r.id);
+          if (r.status === "Cancelled") cancelledCount++;
+          else if (r.isMaterialRec === "Yes") completedCount++;
+          else activeCount++;
+        }
+        if (transferEntryBy && matchers.matchesStrictToken(r.entryBy)) {
+          entryByReqIdsToUpdate.push(r.id);
+        }
+      }
+
+      if (reqIdsToUpdate.length > 0) {
+        await client.query(
+          'UPDATE requests SET "purchaserId" = $1 WHERE "id" = ANY($2::text[])',
+          [targetUser.id, reqIdsToUpdate]
+        );
+      }
+
+      if (entryByReqIdsToUpdate.length > 0) {
+        await client.query(
+          'UPDATE requests SET "entryBy" = $1 WHERE "id" = ANY($2::text[])',
+          [targetUser.name, entryByReqIdsToUpdate]
+        );
+      }
+
+      // 2. Remap ALL vendors (replace source IDs/aliases with targetUser.id, preserving other co-assigned purchasers)
+      let vendorsUpdatedCount = 0;
+      if (transferVendors) {
+        const vendRes = await client.query('SELECT "id", "purchaserIds" FROM vendors');
+        for (const v of (vendRes.rows || [])) {
+          const pids = safeJsonParse(v.purchaserIds, []);
+          if (!Array.isArray(pids) || pids.length === 0) continue;
+          const hasMatch = pids.some(pid => matchers.matchesRequestOrVendorToken(pid));
+          if (hasMatch) {
+            const nextPids = pids.filter(pid => !matchers.matchesRequestOrVendorToken(pid));
+            if (!nextPids.includes(targetUser.id)) {
+              nextPids.push(targetUser.id);
+            }
+            const dedupedPids = Array.from(new Set(nextPids.map(x => String(x || "").trim()).filter(Boolean)));
+            await client.query(
+              'UPDATE vendors SET "purchaserIds" = $1 WHERE "id" = $2',
+              [JSON.stringify(dedupedPids), v.id]
+            );
+            vendorsUpdatedCount++;
+          }
+        }
+      }
+
+      // 3. Reassign cargos created by source purchaser
+      let cargosUpdatedCount = 0;
+      if (transferCargos) {
+        const cargoRes = await client.query('SELECT "id", "createdBy", "createdByName" FROM cargos');
+        const cargoIdsToUpdate = (cargoRes.rows || [])
+          .filter(c => matchers.matchesStrictToken(c.createdBy) || matchers.matchesStrictToken(c.createdByName))
+          .map(c => c.id);
+        if (cargoIdsToUpdate.length > 0) {
+          await client.query(
+            'UPDATE cargos SET "createdBy" = $1, "createdByName" = $2 WHERE "id" = ANY($3::text[])',
+            [targetUser.id, targetUser.name, cargoIdsToUpdate]
+          );
+          cargosUpdatedCount = cargoIdsToUpdate.length;
+        }
+      }
+
+      // 4. Reassign catalog items created by source purchaser
+      let itemsUpdatedCount = 0;
+      if (transferItems) {
+        const itemRes = await client.query('SELECT "id", "createdBy" FROM items');
+        const itemIdsToUpdate = (itemRes.rows || [])
+          .filter(it => matchers.matchesStrictToken(it.createdBy))
+          .map(it => it.id);
+        if (itemIdsToUpdate.length > 0) {
+          await client.query(
+            'UPDATE items SET "createdBy" = $1 WHERE "id" = ANY($2::text[])',
+            [targetUser.name, itemIdsToUpdate]
+          );
+          itemsUpdatedCount = itemIdsToUpdate.length;
+        }
+      }
+
+      // 5. Optional: deactivate source purchaser account (never superadmin or rahul accounts)
+      let deactivated = false;
+      if (deactivateSource && sourceUser.role !== "superadmin" && sourceUser.role !== "rahul") {
+        await client.query('UPDATE users SET "status" = \'inactive\' WHERE "id" = $1', [sourceUser.id]);
+        deactivated = true;
+      }
+
+      const summary = {
+        totalOrders: reqIdsToUpdate.length,
+        activeOrders: activeCount,
+        completedOrders: completedCount,
+        cancelledOrders: cancelledCount,
+        entryByUpdated: entryByReqIdsToUpdate.length,
+        vendorsUpdated: vendorsUpdatedCount,
+        cargosUpdated: cargosUpdatedCount,
+        itemsUpdated: itemsUpdatedCount,
+        deactivated
+      };
+
+      // 6. Write permanent audit log entry
+      const auditId = `log-xfer-${Date.now()}`;
+      const detailsMsg = `Transferred ALL data from ${sourceUser.name} (${sourceUser.id}) to ${targetUser.name} (${targetUser.id}): ${summary.totalOrders} orders (${summary.activeOrders} active, ${summary.completedOrders} completed, ${summary.cancelledOrders} cancelled), ${summary.vendorsUpdated} vendors, ${summary.cargosUpdated} cargos, ${summary.itemsUpdated} items, ${summary.entryByUpdated} entryBy records.${deactivated ? " Source account deactivated." : ""}`;
+      await client.query(
+        `INSERT INTO audit_logs ("id", "userId", "userName", "role", "action", "details", "entityType", "entityId", "oldData", "newData", "timestamp", "isoTime")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          auditId,
+          executedBy.id || "u-admin",
+          executedBy.name || "Super Admin",
+          executedBy.role || "superadmin",
+          "TRANSFER_ALL_PURCHASER_DATA",
+          detailsMsg,
+          "User",
+          sourceUser.id,
+          JSON.stringify({ sourcePurchaserId: sourceUser.id, sourcePurchaserName: sourceUser.name }),
+          JSON.stringify({ targetPurchaserId: targetUser.id, targetPurchaserName: targetUser.name, summary }),
+          nowDisplay,
+          nowIso
+        ]
+      );
+
+      await client.query("COMMIT");
+      markAppActivity();
+      invalidateStateCache();
+
+      const refreshedVendorsRes = await pool.query('SELECT * FROM vendors ORDER BY "name" ASC');
+      const refreshedVendors = (refreshedVendorsRes.rows || []).map(v => ({
+        ...v,
+        purchaserIds: safeJsonParse(v.purchaserIds, [])
+      }));
+
+      return res.json({
+        success: true,
+        summary,
+        sourcePurchaserId: sourceUser.id,
+        sourcePurchaserName: sourceUser.name,
+        targetPurchaserId: targetUser.id,
+        targetPurchaserName: targetUser.name,
+        vendors: refreshedVendors,
+        message: `Successfully moved ${summary.totalOrders} orders, ${summary.vendorsUpdated} vendors, ${summary.cargosUpdated} cargos, and ${summary.itemsUpdated} items from ${sourceUser.name} to ${targetUser.name}.`
+      });
+    } catch (err) {
+      if (client) await client.query("ROLLBACK");
+      console.error("POST /api/purchasers/transfer-all PG error:", err.message);
+      return res.status(500).json({ success: false, error: err.message });
+    } finally {
+      if (client) client.release();
+    }
+  } else {
+    // Local JSON fallback
+    const data = readLocalJson();
+    const sourceUser = (data.users || []).find(u => u.id === sourcePurchaserId);
+    const targetUser = (data.users || []).find(u => u.id === targetPurchaserId);
+    if (!sourceUser) {
+      return res.status(404).json({ success: false, error: "Source purchaser account not found." });
+    }
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: "Destination purchaser account not found." });
+    }
+
+    const matchers = buildPurchaserMatchers(sourceUser);
+    if (matchers.isRahulMann) {
+      return res.status(400).json({
+        success: false,
+        error: "Rahul Mann (Accounts) cannot be bulk-transferred through the Purchaser Data Transfer tool."
+      });
+    }
+
+    let totalOrders = 0;
+    let activeCount = 0;
+    let completedCount = 0;
+    let cancelledCount = 0;
+    let entryByUpdated = 0;
+
+    data.requests = (data.requests || []).map(r => {
+      let updated = r;
+      if (matchers.matchesRequestOrVendorToken(r.purchaserId)) {
+        totalOrders++;
+        if (r.status === "Cancelled") cancelledCount++;
+        else if (r.isMaterialRec === "Yes") completedCount++;
+        else activeCount++;
+        updated = {
+          ...updated,
+          purchaserId: targetUser.id,
+          ...(r.purchaserName !== undefined ? { purchaserName: targetUser.name } : {}),
+          ...(r.assignedPurchaser !== undefined ? { assignedPurchaser: targetUser.name } : {})
+        };
+      }
+      if (transferEntryBy && matchers.matchesStrictToken(r.entryBy)) {
+        entryByUpdated++;
+        updated = { ...updated, entryBy: targetUser.name };
+      }
+      return updated;
+    });
+
+    let vendorsUpdatedCount = 0;
+    if (transferVendors) {
+      data.vendors = (data.vendors || []).map(v => {
+        const pids = Array.isArray(v.purchaserIds) ? v.purchaserIds : [];
+        if (pids.length > 0 && pids.some(pid => matchers.matchesRequestOrVendorToken(pid))) {
+          vendorsUpdatedCount++;
+          const nextPids = pids.filter(pid => !matchers.matchesRequestOrVendorToken(pid));
+          if (!nextPids.includes(targetUser.id)) nextPids.push(targetUser.id);
+          return { ...v, purchaserIds: Array.from(new Set(nextPids.map(x => String(x || "").trim()).filter(Boolean))) };
+        }
+        return v;
+      });
+    }
+
+    let cargosUpdatedCount = 0;
+    if (transferCargos) {
+      data.cargos = (data.cargos || []).map(c => {
+        if (matchers.matchesStrictToken(c.createdBy) || matchers.matchesStrictToken(c.createdByName)) {
+          cargosUpdatedCount++;
+          return { ...c, createdBy: targetUser.id, createdByName: targetUser.name };
+        }
+        return c;
+      });
+    }
+
+    let itemsUpdatedCount = 0;
+    if (transferItems) {
+      data.items = (data.items || []).map(it => {
+        if (matchers.matchesStrictToken(it.createdBy)) {
+          itemsUpdatedCount++;
+          return { ...it, createdBy: targetUser.name };
+        }
+        return it;
+      });
+    }
+
+    let deactivated = false;
+    if (deactivateSource && sourceUser.role !== "superadmin" && sourceUser.role !== "rahul") {
+      data.users = (data.users || []).map(u => u.id === sourceUser.id ? { ...u, status: "inactive" } : u);
+      deactivated = true;
+    }
+
+    const summary = {
+      totalOrders,
+      activeOrders: activeCount,
+      completedOrders: completedCount,
+      cancelledOrders: cancelledCount,
+      entryByUpdated,
+      vendorsUpdated: vendorsUpdatedCount,
+      cargosUpdated: cargosUpdatedCount,
+      itemsUpdated: itemsUpdatedCount,
+      deactivated
+    };
+
+    data.auditLogs = data.auditLogs || [];
+    data.auditLogs.unshift({
+      id: `log-xfer-${Date.now()}`,
+      userId: executedBy.id || "u-admin",
+      userName: executedBy.name || "Super Admin",
+      role: executedBy.role || "superadmin",
+      action: "TRANSFER_ALL_PURCHASER_DATA",
+      details: `Transferred ALL data from ${sourceUser.name} (${sourceUser.id}) to ${targetUser.name} (${targetUser.id}): ${summary.totalOrders} orders (${summary.activeOrders} active, ${summary.completedOrders} completed, ${summary.cancelledOrders} cancelled), ${summary.vendorsUpdated} vendors, ${summary.cargosUpdated} cargos, ${summary.itemsUpdated} items, ${summary.entryByUpdated} entryBy records.${deactivated ? " Source account deactivated." : ""}`,
+      entityType: "User",
+      entityId: sourceUser.id,
+      oldData: JSON.stringify({ sourcePurchaserId: sourceUser.id, sourcePurchaserName: sourceUser.name }),
+      newData: JSON.stringify({ targetPurchaserId: targetUser.id, targetPurchaserName: targetUser.name, summary }),
+      timestamp: nowDisplay,
+      isoTime: nowIso
+    });
+
+    writeLocalJson(data);
+    markAppActivity();
+    invalidateStateCache();
+
+    return res.json({
+      success: true,
+      summary,
+      sourcePurchaserId: sourceUser.id,
+      sourcePurchaserName: sourceUser.name,
+      targetPurchaserId: targetUser.id,
+      targetPurchaserName: targetUser.name,
+      vendors: data.vendors,
+      message: `Successfully moved ${summary.totalOrders} orders, ${summary.vendorsUpdated} vendors, ${summary.cargosUpdated} cargos, and ${summary.itemsUpdated} items from ${sourceUser.name} to ${targetUser.name}.`
+    });
+  }
+});
+
 // 6. POST /api/cargo-companies - Upserts cargo carriers
 app.post("/api/cargo-companies", async (req, res) => {
   const cc = req.body;

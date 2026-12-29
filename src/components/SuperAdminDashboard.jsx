@@ -7,6 +7,7 @@ import {
   Award, Gift, Lock, Phone, ArrowRightLeft
 } from "lucide-react";
 import TransferModal from "./TransferModal";
+import PurchaserDataTransferModal from "./PurchaserDataTransferModal";
 import VendorTransferModal from "./VendorTransferModal";
 import { getCurrencySymbol, CargoCompaniesPanel, VendorDetailModal, CargoCompanyDetailModal } from "./PurchaserDashboard";
 import ItemMasterView from "./ItemMasterView";
@@ -33,6 +34,7 @@ export default function SuperAdminDashboard({
   onUpdateVendor,
   onRemoveVendor,
   onTransferVendor,
+  onTransferAllPurchaserData,
   onAddCargoCompany,
   onUpdateCargoCompany,
   onRemoveCargoCompany,
@@ -1042,6 +1044,7 @@ export default function SuperAdminDashboard({
 
   // Offboarding modal state
   const [selectedDeactivateUser, setSelectedDeactivateUser] = useState(null);
+  const [transferAllSourceUser, setTransferAllSourceUser] = useState(null);
 
   // Backup file state
   const [backupFileError, setBackupFileError] = useState("");
@@ -1779,7 +1782,27 @@ export default function SuperAdminDashboard({
                             )}
                           </div>
                           
-                          <div style={{ display: "flex", gap: "6px" }}>
+                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                            {isPurchaser && (
+                              <button
+                                type="button"
+                                onClick={() => setTransferAllSourceUser(staff)}
+                                className="btn btn-secondary btn-sm"
+                                title={`Move all past orders, active orders, vendors & history from ${staff.name} to another purchaser`}
+                                style={{
+                                  padding: "6px 10px",
+                                  fontSize: "0.75rem",
+                                  borderColor: "rgba(56, 189, 248, 0.45)",
+                                  color: "#0284c7",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  fontWeight: 600
+                                }}
+                              >
+                                <ArrowRightLeft size={12} /> Transfer Data
+                              </button>
+                            )}
                             <button 
                               onClick={() => {
                                 setEditingStaffId(staff.id);
@@ -4394,6 +4417,21 @@ export default function SuperAdminDashboard({
           vendors={vendors}
           onClose={() => setSelectedDeactivateUser(null)}
           onConfirm={handleTransferConfirmed}
+        />
+      )}
+
+      {/* Render Full Purchaser Data Transfer modal if open */}
+      {transferAllSourceUser && (
+        <PurchaserDataTransferModal
+          sourcePurchaser={transferAllSourceUser}
+          activeUsers={users.filter(u => u.status !== "inactive" && u.status !== "disabled")}
+          allUsers={users}
+          requests={requests}
+          vendors={vendors}
+          cargos={cargos}
+          items={items}
+          onClose={() => setTransferAllSourceUser(null)}
+          onConfirm={onTransferAllPurchaserData}
         />
       )}
 
