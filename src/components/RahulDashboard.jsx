@@ -1049,37 +1049,15 @@ export default function RahulDashboard({
       allLotsByKey.get(key).push(req);
     });
 
-    const calcItemsCartons = (itemsList) => {
-      let sum = 0;
-      const missingCargoGroups = new Map();
-      (itemsList || []).forEach(it => {
+    const calcItemLevelCartons = (itemsList) => {
+      return (itemsList || []).reduce((sum, it) => {
         const q = parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0;
         const ipc = parseInt(it.itemsPerCarton, 10);
         const directCtns = (it.totalCartons != null && it.totalCartons !== "" && !isNaN(parseInt(it.totalCartons, 10)))
           ? parseInt(it.totalCartons, 10)
           : 0;
-        const itemCtns = directCtns > 0 ? directCtns : (ipc > 0 ? Math.ceil(q / ipc) : 0);
-        if (itemCtns > 0) {
-          sum += itemCtns;
-        } else if (it.cargoId) {
-          missingCargoGroups.set(it.cargoId, (missingCargoGroups.get(it.cargoId) || 0) + q);
-        }
-      });
-      missingCargoGroups.forEach((grpCargoPcs, cId) => {
-        const cargo = cargos.find(c => isCargoMatch(cId, c));
-        if (!cargo) return;
-        const cargoCtns = calculateCargoTotalCartons(cargo, requests);
-        if (cargoCtns > 0) {
-          const allCargoItems = (requests || []).filter(req => isCargoMatch(req.cargoId, cargo) && !isRequestCancelled(req));
-          const totalCargoPcs = allCargoItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
-          if (totalCargoPcs > 0 && grpCargoPcs < totalCargoPcs) {
-            sum += Math.round(cargoCtns * (grpCargoPcs / totalCargoPcs));
-          } else {
-            sum += cargoCtns;
-          }
-        }
-      });
-      return sum;
+        return sum + (directCtns > 0 ? directCtns : (ipc > 0 ? Math.ceil(q / ipc) : 0));
+      }, 0);
     };
 
     return Array.from(map.values()).map(grp => {
@@ -1089,15 +1067,103 @@ export default function RahulDashboard({
       const isPartiallyMarked = markedCount > 0 && markedCount < grp.items.length;
       const isNoneMarked = markedCount === 0;
 
-      const finalTotalCartons = calcItemsCartons(grp.items);
+      // Item-level cartons strictly (avoids double-counting loose items that share a box with carton-tagged items)
+      const itemLevelCartons = calcItemLevelCartons(grp.items);
+      let finalTotalCartons = itemLevelCartons;
+      if (finalTotalCartons === 0 && grp.cargoIds && grp.cargoIds.size > 0) {
+        Array.from(grp.cargoIds).forEach(cId => {
+          if (!cId) return;
+          const cargo = cargos.find(c => isCargoMatch(cId, c));
+          if (!cargo) return;
+          const cargoCtns = calculateCargoTotalCartons(cargo, requests);
+          if (cargoCtns > 0) {
+            const allCargoItems = (requests || []).filter(req => isCargoMatch(req.cargoId, cargo) && !isRequestCancelled(req));
+            const totalCargoPcs = allCargoItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
+            const grpCargoItems = grp.items.filter(it => isCargoMatch(it.cargoId, cargo));
+            const grpCargoPcs = grpCargoItems.reduce((s, it) => s + (parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0), 0);
+            if (totalCargoPcs > 0 && grpCargoPcs < totalCargoPcs) {
+              finalTotalCartons += Math.round(cargoCtns * (grpCargoPcs / totalCargoPcs));
+            } else {
+              finalTotalCartons += cargoCtns;
+            }
+          }
+        });
+      }
 
       const allActiveLotItems = allLotsByKey.get(grp.groupKey) || grp.items;
-      const allCargoMarkedCount = allActiveLotItems.filter(isItemMarked).length;
-      const allCargoPendingCount = allActiveLotItems.length - allCargoMarkedCount;
+      const allCargoMarkedCountLot = allActiveLotItems.filter(isItemMarked).length;
+      const allCargoPendingCountLot = allActiveLotItems.length - allCargoMarkedCountLot;
       const allLotTotalQty = allActiveLotItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
       const allLotTotalRmb = allActiveLotItems.reduce((s, req) => s + ((parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0) * (parseFloat(req.priceRmb) || 0)), 0);
-      const allLotTotalCartons = calcItemsCartons(allActiveLotItems);
-      const isPartialLotSlice = allActiveLotItems.length > grp.items.length;
+      const allLotTotalCartons = calcItemLevelCartons(allActiveLotItems);
+
+      // If this entire vendor lot is bundled inside a single cargo shipment whose totals are larger
+      // (e.g. mixed order dates sharing the same cargo, like 3 Ctns + 30 Ctns in one 33-Ctn cargo),
+      // expose the shared cargo context so the table & modal clearly show X/Total cartons, orders & RMB.
+      let linkedCargoSummary = null;
+      if (grp.cargoIds && grp.cargoIds.size === 1) {
+        const singleCargoId = Array.from(grp.cargoIds)[0];
+        const cargoObj = singleCargoId ? cargos.find(c => isCargoMatch(singleCargoId, c)) : null;
+        if (singleCargoId) {
+          const cargoItems = (requests || []).filter(req => req && !isRequestCancelled(req) && isCargoMatch(req.cargoId, cargoObj || singleCargoId));
+          const cargoTotalCartons = (cargoObj ? calculateCargoTotalCartons(cargoObj, requests) : 0) || calcItemLevelCartons(cargoItems);
+          const cargoTotalQty = cargoItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
+          const cargoTotalRmb = cargoItems.reduce((s, req) => s + ((parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0) * (parseFloat(req.priceRmb) || 0)), 0);
+          const cargoMarkedCount = cargoItems.filter(isItemMarked).length;
+          const cargoPendingCount = cargoItems.length - cargoMarkedCount;
+          if (cargoItems.length > allActiveLotItems.length || cargoTotalCartons > Math.max(finalTotalCartons, allLotTotalCartons)) {
+            const grpItemIds = new Set(grp.items.map(it => it.id));
+            const otherMap = new Map();
+            cargoItems.forEach(ci => {
+              if (grpItemIds.has(ci.id)) return;
+              const oKey = `${ci.orderDate || "No Date"}__${resolveVendorGroupInfo(ci).vendorName}`;
+              if (!otherMap.has(oKey)) {
+                otherMap.set(oKey, {
+                  orderDate: ci.orderDate || "No Date",
+                  vendorName: resolveVendorGroupInfo(ci).vendorName,
+                  count: 0,
+                  qty: 0,
+                  cartons: 0,
+                  rmb: 0,
+                  marked: 0,
+                  pending: 0
+                });
+              }
+              const entry = otherMap.get(oKey);
+              const q = parseInt(ci.vendorOrderQuantity || ci.orderQuantity, 10) || 0;
+              const p = parseFloat(ci.priceRmb) || 0;
+              const ipc = parseInt(ci.itemsPerCarton, 10);
+              const dCtns = (ci.totalCartons != null && ci.totalCartons !== "" && !isNaN(parseInt(ci.totalCartons, 10))) ? parseInt(ci.totalCartons, 10) : 0;
+              entry.count += 1;
+              entry.qty += q;
+              entry.rmb += q * p;
+              entry.cartons += dCtns > 0 ? dCtns : (ipc > 0 ? Math.ceil(q / ipc) : 0);
+              if (isItemMarked(ci)) entry.marked += 1;
+              else entry.pending += 1;
+            });
+            linkedCargoSummary = {
+              cargoId: cargoObj?.id || singleCargoId,
+              cargoDetail: cargoObj?.cargoDetail || singleCargoId,
+              totalItems: cargoItems.length,
+              totalQty: cargoTotalQty,
+              totalCartons: cargoTotalCartons,
+              totalRmb: cargoTotalRmb,
+              markedCount: cargoMarkedCount,
+              pendingCount: cargoPendingCount,
+              otherGroups: Array.from(otherMap.values())
+            };
+          }
+        }
+      }
+
+      const isCargoBundlePartial = Boolean(linkedCargoSummary);
+      const isPartialLotSlice = allActiveLotItems.length > grp.items.length || isCargoBundlePartial;
+      const refTotalItems = isCargoBundlePartial ? Math.max(linkedCargoSummary.totalItems, allActiveLotItems.length) : (allActiveLotItems.length || grp.items.length);
+      const refTotalQty = isCargoBundlePartial ? Math.max(linkedCargoSummary.totalQty, allLotTotalQty) : (allLotTotalQty || grp.totalQty);
+      const refTotalRmb = isCargoBundlePartial ? Math.max(linkedCargoSummary.totalRmb, allLotTotalRmb) : (allLotTotalRmb || grp.totalRmb);
+      const refTotalCartons = isCargoBundlePartial ? Math.max(linkedCargoSummary.totalCartons, allLotTotalCartons, finalTotalCartons) : (allLotTotalCartons || finalTotalCartons);
+      const allCargoMarkedCount = isCargoBundlePartial ? linkedCargoSummary.markedCount : allCargoMarkedCountLot;
+      const allCargoPendingCount = isCargoBundlePartial ? linkedCargoSummary.pendingCount : allCargoPendingCountLot;
 
       const eddArr = Array.from(grp.vendorEdds).filter(Boolean).sort();
       let eddDisplay = "—";
@@ -1122,13 +1188,15 @@ export default function RahulDashboard({
         isAllMarked,
         isPartiallyMarked,
         isNoneMarked,
-        allCargoTotalItems: allActiveLotItems.length || grp.items.length,
-        allLotTotalItems: allActiveLotItems.length || grp.items.length,
-        allLotTotalQty: allLotTotalQty || grp.totalQty,
-        allLotTotalRmb: allLotTotalRmb || grp.totalRmb,
-        allLotTotalCartons: allLotTotalCartons || finalTotalCartons,
+        allCargoTotalItems: refTotalItems,
+        allLotTotalItems: refTotalItems,
+        allLotTotalQty: refTotalQty,
+        allLotTotalRmb: refTotalRmb,
+        allLotTotalCartons: refTotalCartons,
         allLotItemIds: allActiveLotItems.map(it => it.id),
         isPartialLotSlice,
+        isCargoBundlePartial,
+        linkedCargoSummary,
         allCargoMarkedCount,
         allCargoPendingCount,
         eddDisplay,
@@ -3372,7 +3440,7 @@ export default function RahulDashboard({
                                     fontWeight: 600
                                   }}
                                   title={group.isPartialLotSlice
-                                    ? `${group.items.length} shown of ${group.allLotTotalItems} total orders in this lot (${group.allCargoMarkedCount} marked, ${group.allCargoPendingCount} pending)`
+                                    ? `${group.items.length} shown of ${group.allLotTotalItems} total orders${group.linkedCargoSummary ? ` in ${group.linkedCargoSummary.cargoDetail}` : " in this lot"} (${group.allCargoMarkedCount} marked, ${group.allCargoPendingCount} pending)`
                                     : `${group.items.length} order items in this lot`}
                                 >
                                   {group.isPartialLotSlice
@@ -3380,6 +3448,11 @@ export default function RahulDashboard({
                                     : `${group.items.length} order${group.items.length !== 1 ? "s" : ""}`}
                                 </span>
                               </div>
+                              {group.linkedCargoSummary && (
+                                <div style={{ fontSize: "0.69rem", color: "#38bdf8", fontWeight: 600, marginTop: "2px" }}>
+                                  📦 {group.linkedCargoSummary.cargoDetail} ({group.linkedCargoSummary.totalCartons} Ctns)
+                                </div>
+                              )}
                             </td>
 
                             {/* Order Date */}

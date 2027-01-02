@@ -449,10 +449,16 @@ export default function GroupedOrderModal({
               Total Quantity & Cartons
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--primary)", marginTop: "2px" }}>
-              {totalPcs.toLocaleString()} <span style={{ fontSize: "0.8rem", fontWeight: 500 }}>Pcs</span>
+              {totalPcs.toLocaleString()}
+              {orderGroup.isPartialLotSlice && orderGroup.allLotTotalQty > totalPcs && (
+                <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-muted)" }}> / {orderGroup.allLotTotalQty.toLocaleString()}</span>
+              )}{" "}
+              <span style={{ fontSize: "0.8rem", fontWeight: 500 }}>Pcs</span>
             </div>
             <div style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "2px" }}>
-              📦 {(orderGroup.totalCartons || totalCartons || 0).toLocaleString()} Cartons
+              📦 {orderGroup.isPartialLotSlice && orderGroup.allLotTotalCartons > (orderGroup.totalCartons || totalCartons || 0)
+                ? `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()}/${orderGroup.allLotTotalCartons.toLocaleString()} Cartons`
+                : `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()} Cartons`}
             </div>
           </div>
 
@@ -463,6 +469,11 @@ export default function GroupedOrderModal({
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--warning, #b45309)", marginTop: "2px" }}>
               ¥{preserveExactDecimals ? formatExactNumber(totalRmb) : Math.round(totalRmb).toLocaleString()}
+              {orderGroup.isPartialLotSlice && orderGroup.allLotTotalRmb > totalRmb && (
+                <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-muted)" }}>
+                  {" "}/ ¥{preserveExactDecimals ? formatExactNumber(orderGroup.allLotTotalRmb) : Math.round(orderGroup.allLotTotalRmb).toLocaleString()}
+                </span>
+              )}
             </div>
             <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "2px" }}>
               Avg: ¥{(totalPcs > 0 ? (preserveExactDecimals ? formatExactNumber(totalRmb / totalPcs, 4) : (totalRmb / totalPcs).toFixed(2)) : (preserveExactDecimals ? "0" : "0.00"))}/pc
@@ -506,6 +517,56 @@ export default function GroupedOrderModal({
             </div>
           </div>
         </div>
+
+        {/* ==================== LINKED CARGO CONTEXT BANNER (when Vendor Lot is part of a larger cargo) ==================== */}
+        {!isCargoGroup && orderGroup.linkedCargoSummary && (
+          <div
+            style={{
+              padding: "10px 24px",
+              background: "rgba(56, 189, 248, 0.08)",
+              borderBottom: "1px solid rgba(56, 189, 248, 0.25)",
+              fontSize: "0.8rem",
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px"
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <strong style={{ color: "var(--primary)" }}>
+                📦 Bundled in {orderGroup.linkedCargoSummary.cargoDetail} ({orderGroup.linkedCargoSummary.cargoId}):
+              </strong>
+              <span>
+                <strong>{orderGroup.linkedCargoSummary.totalCartons.toLocaleString()}</strong> Total Cartons •{" "}
+                <strong>{orderGroup.linkedCargoSummary.totalQty.toLocaleString()}</strong> Pcs •{" "}
+                <strong>{orderGroup.linkedCargoSummary.totalItems}</strong> Items •{" "}
+                <strong style={{ color: "#10b981" }}>{orderGroup.linkedCargoSummary.markedCount} Marked</strong> /{" "}
+                <strong style={{ color: "#f59e0b" }}>{orderGroup.linkedCargoSummary.pendingCount} Pending</strong>
+              </span>
+            </div>
+            {Array.isArray(orderGroup.linkedCargoSummary.otherGroups) && orderGroup.linkedCargoSummary.otherGroups.length > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "0.75rem", color: "var(--text-muted)" }}>
+                <span>Other rows in this cargo:</span>
+                {orderGroup.linkedCargoSummary.otherGroups.map((og, idx) => (
+                  <span
+                    key={`${og.orderDate}-${og.vendorName}-${idx}`}
+                    style={{
+                      padding: "2px 8px",
+                      borderRadius: "99px",
+                      background: og.pending === 0 ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.14)",
+                      color: og.pending === 0 ? "#10b981" : "#b45309",
+                      border: `1px solid ${og.pending === 0 ? "rgba(16, 185, 129, 0.35)" : "rgba(245, 158, 11, 0.35)"}`,
+                      fontWeight: 600
+                    }}
+                  >
+                    {og.vendorName} {og.orderDate}: {og.count} orders ({og.qty.toLocaleString()} Pcs{og.cartons > 0 ? `, ${og.cartons} Ctns` : ""}) — {og.marked}/{og.count} Marked
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ==================== CARGO RATES BREAKDOWN ==================== */}
         {isCargoGroup && orderGroup.cargoObj && (
