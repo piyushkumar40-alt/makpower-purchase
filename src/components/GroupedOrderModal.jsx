@@ -48,20 +48,27 @@ export default function GroupedOrderModal({
   const [modalSearch, setModalSearch] = useState("");
   const [modalStatusFilter, setModalStatusFilter] = useState("all"); // "all" | "pending" | "marked"
   const [modalCheckedIds, setModalCheckedIds] = useState([]);
+  const [showFullCargo, setShowFullCargo] = useState(false);
 
   if (!orderGroup) return null;
 
   const isCargoGroup = orderGroup.groupType === "cargo";
+  const linkedCargo = !isCargoGroup ? orderGroup.linkedCargoSummary : null;
+  const effectiveCargoMode = isCargoGroup || (showFullCargo && Boolean(linkedCargo));
 
   // Resolve live items from current requests state
   const liveItems = useMemo(() => {
-    if (isCargoGroup && (orderGroup.cargoId || orderGroup.cargoObj)) {
-      const cargoTarget = orderGroup.cargoObj || orderGroup.cargoId;
-      const allCargoItems = (requests || []).filter(r => {
-        if (r.status === "Cancelled") return false;
-        return isCargoMatch(r.cargoId, cargoTarget);
-      });
-      if (allCargoItems.length > 0) return allCargoItems;
+    if (effectiveCargoMode) {
+      const cargoTarget = isCargoGroup
+        ? (orderGroup.cargoObj || orderGroup.cargoId)
+        : linkedCargo?.cargoId;
+      if (cargoTarget) {
+        const allCargoItems = (requests || []).filter(r => {
+          if (r.status === "Cancelled") return false;
+          return isCargoMatch(r.cargoId, cargoTarget);
+        });
+        if (allCargoItems.length > 0) return allCargoItems;
+      }
     }
     const idSource = Array.isArray(orderGroup.allLotItemIds) && orderGroup.allLotItemIds.length > 0
       ? orderGroup.allLotItemIds
@@ -69,7 +76,7 @@ export default function GroupedOrderModal({
     const groupItemIds = new Set(idSource);
     const matched = (requests || []).filter(r => groupItemIds.has(r.id) && r.status !== "Cancelled");
     return matched.length > 0 ? matched : (orderGroup.items || []);
-  }, [requests, orderGroup, isCargoGroup]);
+  }, [requests, orderGroup, isCargoGroup, effectiveCargoMode, linkedCargo]);
 
   // Vendor & Purchaser Details
   const vendorObj = vendors.find(v => v.id === orderGroup.vendorId);
@@ -450,15 +457,17 @@ export default function GroupedOrderModal({
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--primary)", marginTop: "2px" }}>
               {totalPcs.toLocaleString()}
-              {orderGroup.isPartialLotSlice && orderGroup.allLotTotalQty > totalPcs && (
+              {!effectiveCargoMode && orderGroup.isPartialLotSlice && orderGroup.allLotTotalQty > totalPcs && (
                 <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-muted)" }}> / {orderGroup.allLotTotalQty.toLocaleString()}</span>
               )}{" "}
               <span style={{ fontSize: "0.8rem", fontWeight: 500 }}>Pcs</span>
             </div>
             <div style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "2px" }}>
-              📦 {orderGroup.isPartialLotSlice && orderGroup.allLotTotalCartons > (orderGroup.totalCartons || totalCartons || 0)
-                ? `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()}/${orderGroup.allLotTotalCartons.toLocaleString()} Cartons`
-                : `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()} Cartons`}
+              📦 {effectiveCargoMode && linkedCargo
+                ? `${linkedCargo.totalCartons.toLocaleString()} Cartons`
+                : (!effectiveCargoMode && orderGroup.isPartialLotSlice && orderGroup.allLotTotalCartons > (orderGroup.totalCartons || totalCartons || 0)
+                    ? `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()}/${orderGroup.allLotTotalCartons.toLocaleString()} Cartons`
+                    : `${(orderGroup.totalCartons || totalCartons || 0).toLocaleString()} Cartons`)}
             </div>
           </div>
 
@@ -469,7 +478,7 @@ export default function GroupedOrderModal({
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--warning, #b45309)", marginTop: "2px" }}>
               ¥{preserveExactDecimals ? formatExactNumber(totalRmb) : Math.round(totalRmb).toLocaleString()}
-              {orderGroup.isPartialLotSlice && orderGroup.allLotTotalRmb > totalRmb && (
+              {!effectiveCargoMode && orderGroup.isPartialLotSlice && orderGroup.allLotTotalRmb > totalRmb && (
                 <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--text-muted)" }}>
                   {" "}/ ¥{preserveExactDecimals ? formatExactNumber(orderGroup.allLotTotalRmb) : Math.round(orderGroup.allLotTotalRmb).toLocaleString()}
                 </span>
@@ -504,6 +513,11 @@ export default function GroupedOrderModal({
             <div style={{ fontSize: "1.15rem", fontWeight: 800, color: isAllMarked ? "#10b981" : "#38bdf8", marginTop: "2px" }}>
               {markedCount} / {liveItems.length} <span style={{ fontSize: "0.8rem", fontWeight: 500 }}>{isPackingMode ? "Confirmed" : "Marked"}</span>
             </div>
+            {!effectiveCargoMode && linkedCargo && (
+              <div style={{ fontSize: "0.71rem", color: "#10b981", fontWeight: 600, marginTop: "2px" }}>
+                Cargo total: {linkedCargo.markedCount}/{linkedCargo.totalItems} Marked ({linkedCargo.pendingCount} Pending)
+              </div>
+            )}
             <div style={{ width: "100%", height: "4px", background: "var(--border-glass, rgba(148, 163, 184, 0.3))", borderRadius: "4px", marginTop: "6px", overflow: "hidden" }}>
               <div 
                 style={{ 
@@ -519,7 +533,7 @@ export default function GroupedOrderModal({
         </div>
 
         {/* ==================== LINKED CARGO CONTEXT BANNER (when Vendor Lot is part of a larger cargo) ==================== */}
-        {!isCargoGroup && orderGroup.linkedCargoSummary && (
+        {!isCargoGroup && linkedCargo && (
           <div
             style={{
               padding: "10px 24px",
@@ -535,20 +549,42 @@ export default function GroupedOrderModal({
           >
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <strong style={{ color: "var(--primary)" }}>
-                📦 Bundled in {orderGroup.linkedCargoSummary.cargoDetail} ({orderGroup.linkedCargoSummary.cargoId}):
+                📦 Bundled in {linkedCargo.cargoDetail} ({linkedCargo.cargoId}):
               </strong>
               <span>
-                <strong>{orderGroup.linkedCargoSummary.totalCartons.toLocaleString()}</strong> Total Cartons •{" "}
-                <strong>{orderGroup.linkedCargoSummary.totalQty.toLocaleString()}</strong> Pcs •{" "}
-                <strong>{orderGroup.linkedCargoSummary.totalItems}</strong> Items •{" "}
-                <strong style={{ color: "#10b981" }}>{orderGroup.linkedCargoSummary.markedCount} Marked</strong> /{" "}
-                <strong style={{ color: "#f59e0b" }}>{orderGroup.linkedCargoSummary.pendingCount} Pending</strong>
+                <strong>{linkedCargo.totalCartons.toLocaleString()}</strong> Total Cartons •{" "}
+                <strong>{linkedCargo.totalQty.toLocaleString()}</strong> Pcs •{" "}
+                <strong>{linkedCargo.totalItems}</strong> Items •{" "}
+                <strong style={{ color: "#10b981" }}>{linkedCargo.markedCount} Marked</strong> /{" "}
+                <strong style={{ color: "#f59e0b" }}>{linkedCargo.pendingCount} Pending</strong>
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFullCargo(prev => !prev);
+                  setModalCheckedIds([]);
+                }}
+                className="btn btn-sm"
+                style={{
+                  padding: "3px 10px",
+                  fontSize: "0.74rem",
+                  fontWeight: 700,
+                  borderRadius: "6px",
+                  background: showFullCargo ? "rgba(56, 189, 248, 0.16)" : "var(--primary)",
+                  color: showFullCargo ? "var(--primary)" : "#fff",
+                  border: "1px solid var(--primary)",
+                  cursor: "pointer"
+                }}
+              >
+                {showFullCargo
+                  ? `Show Only This Date (${orderGroup.items?.length || 0})`
+                  : `Show All ${linkedCargo.totalItems} Cargo Items`}
+              </button>
             </div>
-            {Array.isArray(orderGroup.linkedCargoSummary.otherGroups) && orderGroup.linkedCargoSummary.otherGroups.length > 0 && (
+            {Array.isArray(linkedCargo.otherGroups) && linkedCargo.otherGroups.length > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "0.75rem", color: "var(--text-muted)" }}>
                 <span>Other rows in this cargo:</span>
-                {orderGroup.linkedCargoSummary.otherGroups.map((og, idx) => (
+                {linkedCargo.otherGroups.map((og, idx) => (
                   <span
                     key={`${og.orderDate}-${og.vendorName}-${idx}`}
                     style={{
