@@ -63,8 +63,11 @@ export default function GroupedOrderModal({
       });
       if (allCargoItems.length > 0) return allCargoItems;
     }
-    const groupItemIds = new Set((orderGroup.items || []).map(it => it.id));
-    const matched = (requests || []).filter(r => groupItemIds.has(r.id));
+    const idSource = Array.isArray(orderGroup.allLotItemIds) && orderGroup.allLotItemIds.length > 0
+      ? orderGroup.allLotItemIds
+      : (orderGroup.items || []).map(it => it.id);
+    const groupItemIds = new Set(idSource);
+    const matched = (requests || []).filter(r => groupItemIds.has(r.id) && r.status !== "Cancelled");
     return matched.length > 0 ? matched : (orderGroup.items || []);
   }, [requests, orderGroup, isCargoGroup]);
 

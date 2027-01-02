@@ -393,6 +393,8 @@ export default function RahulDashboard({
     await onUpdateCargo(updatedCargo);
   };
 
+  const isItemMarked = useCallback((r) => isNitin ? (r.packingOrderedByNitin === "Yes") : (r.purchaseUpdated === "Yes"), [isNitin]);
+
   const isRequestInTransitOrDelivered = useCallback((r) => {
     const cargo = cargos.find(c => isCargoMatch(r.cargoId, c));
     const stage = getOrderStage(r, cargo);
@@ -448,7 +450,7 @@ export default function RahulDashboard({
         if (isRequestCancelled(r)) return false;
         if (!isNitin) {
           const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
-          if (!isDelivered && !isInTransit) return false;
+          if (!isDelivered && !isInTransit && !isItemMarked(r)) return false;
         }
         const directVendor = (vendors || []).find(vObj => vObj && (vObj.id === r.vendorId || (vObj.name && vObj.name.trim().toLowerCase() === String(r.vendorName || '').trim().toLowerCase())));
         if (directVendor) {
@@ -466,14 +468,14 @@ export default function RahulDashboard({
         sublabel: activeCount === 1 ? "1 active order" : `${activeCount} active orders`
       };
     });
-  }, [vendors, requests, cargos, isNitin, isRequestInTransitOrDelivered]);
+  }, [vendors, requests, cargos, isNitin, isRequestInTransitOrDelivered, isItemMarked]);
 
   const vendorOptions = useMemo(() => {
     const totalActiveCount = (requests || []).filter(r => {
       if (isRequestCancelled(r)) return false;
       if (!isNitin) {
         const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
-        return isDelivered || isInTransit;
+        return isDelivered || isInTransit || isItemMarked(r);
       }
       return true;
     }).length;
@@ -524,7 +526,8 @@ export default function RahulDashboard({
 
   const isLookingForCancelled = filterStage === "cancelled" || quickStatus === "cancelled";
 
-  // Filter requests: all active requests across the pipeline for Nitin, or strictly In Transit & Delivered for Rahul Accounts
+  // Filter requests: all active requests across the pipeline for Nitin;
+  // for Rahul Accounts: In Transit & Delivered items, PLUS any already-marked ledger items so marked history never vanishes.
   const eligibleRequests = useMemo(() => {
     return (requests || []).filter(r => {
       if (!r) return false;
@@ -532,13 +535,11 @@ export default function RahulDashboard({
       if (isRequestCancelled(r)) return false;
       if (!isNitin) {
         const { isDelivered, isInTransit } = isRequestInTransitOrDelivered(r);
-        return isDelivered || isInTransit;
+        return isDelivered || isInTransit || isItemMarked(r);
       }
       return true;
     });
-  }, [requests, isLookingForCancelled, isNitin, isRequestInTransitOrDelivered]);
-
-  const isItemMarked = (r) => isNitin ? (r.packingOrderedByNitin === "Yes") : (r.purchaseUpdated === "Yes");
+  }, [requests, isLookingForCancelled, isNitin, isRequestInTransitOrDelivered, isItemMarked]);
 
   // Shared vendor group resolver so tab order counts and groupedOrders stay 100% consistent
   const resolveVendorGroupInfo = (r) => {
@@ -841,13 +842,20 @@ export default function RahulDashboard({
         const grandTotalRmb = grp.totalGoodsRmb + cargoFreightPrice;
 
         const cId = grp.cargoId;
-        const allActiveCargoItems = (requests || []).filter(req => 
-          (cId && (req.cargoId === cId || (grp.cargoObj?.cargoDetail && req.cargoId === grp.cargoObj.cargoDetail))) && 
-          !isRequestCancelled(req)
-        );
+        const allActiveCargoItems = cId
+          ? (requests || []).filter(req => isCargoMatch(req.cargoId, grp.cargoObj || cId) && !isRequestCancelled(req))
+          : grp.items;
         const totalCargoAllPcs = allActiveCargoItems.reduce((sum, it) => sum + (parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0), 0);
+        const totalCargoAllRmb = allActiveCargoItems.reduce((sum, it) => sum + ((parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0) * (parseFloat(it.priceRmb) || 0)), 0);
         const allCargoMarkedCount = allActiveCargoItems.filter(isItemMarked).length;
         const allCargoPendingCount = allActiveCargoItems.length - allCargoMarkedCount;
+        const isPartialCargoSlice = allActiveCargoItems.length > grp.items.length;
+        const filteredCargoCartons = grp.calcCartons > 0
+          ? grp.calcCartons
+          : (totalCargoAllPcs > 0 && grp.totalQty > 0 && totalCartons > 0
+              ? Math.round(totalCartons * (grp.totalQty / totalCargoAllPcs))
+              : 0);
+        const displayCartons = isPartialCargoSlice && filteredCargoCartons > 0 ? filteredCargoCartons : totalCartons;
 
         const cargoPricePerPc = totalCargoAllPcs > 0 && cargoFreightPrice > 0
           ? (cargoFreightPrice / totalCargoAllPcs)
@@ -955,7 +963,11 @@ export default function RahulDashboard({
           isAllMarked,
           isPartiallyMarked,
           isNoneMarked,
-          totalCartons,
+          totalCartons: displayCartons,
+          allCargoTotalCartons: totalCartons,
+          allCargoTotalQty: totalCargoAllPcs || grp.totalQty,
+          allCargoTotalRmb: totalCargoAllRmb || grp.totalGoodsRmb,
+          isPartialCargoSlice,
           cargoFreightPrice,
           cargoPricePerPc,
           allCargoTotalItems: allActiveCargoItems.length || grp.items.length,
@@ -1028,6 +1040,48 @@ export default function RahulDashboard({
       grp.stageCounts[stage.label] = (grp.stageCounts[stage.label] || 0) + 1;
     });
 
+    // Pre-index all non-cancelled requests by vendor groupKey once (O(N)) so sibling marked/pending items never split apart
+    const allLotsByKey = new Map();
+    (requests || []).forEach(req => {
+      if (!req || isRequestCancelled(req)) return;
+      const key = resolveVendorGroupInfo(req).groupKey;
+      if (!allLotsByKey.has(key)) allLotsByKey.set(key, []);
+      allLotsByKey.get(key).push(req);
+    });
+
+    const calcItemsCartons = (itemsList) => {
+      let sum = 0;
+      const missingCargoGroups = new Map();
+      (itemsList || []).forEach(it => {
+        const q = parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0;
+        const ipc = parseInt(it.itemsPerCarton, 10);
+        const directCtns = (it.totalCartons != null && it.totalCartons !== "" && !isNaN(parseInt(it.totalCartons, 10)))
+          ? parseInt(it.totalCartons, 10)
+          : 0;
+        const itemCtns = directCtns > 0 ? directCtns : (ipc > 0 ? Math.ceil(q / ipc) : 0);
+        if (itemCtns > 0) {
+          sum += itemCtns;
+        } else if (it.cargoId) {
+          missingCargoGroups.set(it.cargoId, (missingCargoGroups.get(it.cargoId) || 0) + q);
+        }
+      });
+      missingCargoGroups.forEach((grpCargoPcs, cId) => {
+        const cargo = cargos.find(c => isCargoMatch(cId, c));
+        if (!cargo) return;
+        const cargoCtns = calculateCargoTotalCartons(cargo, requests);
+        if (cargoCtns > 0) {
+          const allCargoItems = (requests || []).filter(req => isCargoMatch(req.cargoId, cargo) && !isRequestCancelled(req));
+          const totalCargoPcs = allCargoItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
+          if (totalCargoPcs > 0 && grpCargoPcs < totalCargoPcs) {
+            sum += Math.round(cargoCtns * (grpCargoPcs / totalCargoPcs));
+          } else {
+            sum += cargoCtns;
+          }
+        }
+      });
+      return sum;
+    };
+
     return Array.from(map.values()).map(grp => {
       const markedCount = grp.items.filter(isItemMarked).length;
       const pendingCount = grp.items.length - markedCount;
@@ -1035,35 +1089,15 @@ export default function RahulDashboard({
       const isPartiallyMarked = markedCount > 0 && markedCount < grp.items.length;
       const isNoneMarked = markedCount === 0;
 
-      let finalTotalCartons = grp.totalCartons;
-      if (finalTotalCartons === 0 && grp.cargoIds && grp.cargoIds.size > 0) {
-        Array.from(grp.cargoIds).forEach(cId => {
-          if (!cId) return;
-          const cargo = cargos.find(c => isCargoMatch(cId, c));
-          if (!cargo) return;
-          const cargoCtns = calculateCargoTotalCartons(cargo, requests);
-          if (cargoCtns > 0) {
-            const allCargoItems = (requests || []).filter(req => isCargoMatch(req.cargoId, cargo) && !isRequestCancelled(req));
-            const totalCargoPcs = allCargoItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
-            const grpCargoItems = grp.items.filter(it => isCargoMatch(it.cargoId, cargo));
-            const grpCargoPcs = grpCargoItems.reduce((s, it) => s + (parseInt(it.vendorOrderQuantity || it.orderQuantity, 10) || 0), 0);
-            if (totalCargoPcs > 0 && grpCargoPcs < totalCargoPcs) {
-              finalTotalCartons += Math.round(cargoCtns * (grpCargoPcs / totalCargoPcs));
-            } else {
-              finalTotalCartons += cargoCtns;
-            }
-          }
-        });
-      }
+      const finalTotalCartons = calcItemsCartons(grp.items);
 
-      const allActiveLotItems = (requests || []).filter(req => 
-        (req.vendorId === grp.vendorId || (grp.vendorName && req.vendorName && req.vendorName.trim().toLowerCase() === grp.vendorName.trim().toLowerCase())) && 
-        req.orderDate === grp.orderDate && 
-        !isRequestCancelled(req) &&
-        (grp.purchaserId ? (req.purchaserId === grp.purchaserId || req.entryBy === grp.purchaserName) : true)
-      );
+      const allActiveLotItems = allLotsByKey.get(grp.groupKey) || grp.items;
       const allCargoMarkedCount = allActiveLotItems.filter(isItemMarked).length;
       const allCargoPendingCount = allActiveLotItems.length - allCargoMarkedCount;
+      const allLotTotalQty = allActiveLotItems.reduce((s, req) => s + (parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0), 0);
+      const allLotTotalRmb = allActiveLotItems.reduce((s, req) => s + ((parseInt(req.vendorOrderQuantity || req.orderQuantity, 10) || 0) * (parseFloat(req.priceRmb) || 0)), 0);
+      const allLotTotalCartons = calcItemsCartons(allActiveLotItems);
+      const isPartialLotSlice = allActiveLotItems.length > grp.items.length;
 
       const eddArr = Array.from(grp.vendorEdds).filter(Boolean).sort();
       let eddDisplay = "—";
@@ -1089,6 +1123,12 @@ export default function RahulDashboard({
         isPartiallyMarked,
         isNoneMarked,
         allCargoTotalItems: allActiveLotItems.length || grp.items.length,
+        allLotTotalItems: allActiveLotItems.length || grp.items.length,
+        allLotTotalQty: allLotTotalQty || grp.totalQty,
+        allLotTotalRmb: allLotTotalRmb || grp.totalRmb,
+        allLotTotalCartons: allLotTotalCartons || finalTotalCartons,
+        allLotItemIds: allActiveLotItems.map(it => it.id),
+        isPartialLotSlice,
         allCargoMarkedCount,
         allCargoPendingCount,
         eddDisplay,
@@ -1096,7 +1136,7 @@ export default function RahulDashboard({
         dominantStage
       };
     });
-  }, [filteredRequests, activeGroupingMode, vendors, cargos, purchasers, cargoCompanies]);
+  }, [filteredRequests, activeGroupingMode, vendors, cargos, purchasers, cargoCompanies, requests, isItemMarked]);
 
   const { items: sortedGroupedOrders, RenderSortHeader: RenderGroupSortHeader } = useSortableData(groupedOrders);
 
@@ -2835,13 +2875,20 @@ export default function RahulDashboard({
                               {/* Items & Cartons */}
                               <td style={{ fontWeight: 700 }}>
                                 <div>{group.totalQty.toLocaleString()} Pcs</div>
-                                {group.totalCartons > 0 && (
-                                  <div style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "1px" }}>
-                                    📦 {group.totalCartons.toLocaleString()} Cartons
+                                {(group.totalCartons > 0 || group.allCargoTotalCartons > 0) && (
+                                  <div
+                                    style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "1px", whiteSpace: "nowrap" }}
+                                    title={group.isPartialCargoSlice && group.allCargoTotalCartons > group.totalCartons ? `${group.totalCartons.toLocaleString()} of ${group.allCargoTotalCartons.toLocaleString()} total cartons in this cargo` : undefined}
+                                  >
+                                    📦 {group.isPartialCargoSlice && group.allCargoTotalCartons > group.totalCartons
+                                      ? `${group.totalCartons.toLocaleString()}/${group.allCargoTotalCartons.toLocaleString()} Cartons`
+                                      : `${(group.totalCartons || group.allCargoTotalCartons).toLocaleString()} Cartons`}
                                   </div>
                                 )}
                                 <div style={{ fontSize: "0.68rem", color: "var(--text-muted)" }}>
-                                  {group.items.length} line{group.items.length !== 1 ? "s" : ""}
+                                  {group.isPartialCargoSlice
+                                    ? `${group.items.length}/${group.allCargoTotalItems} lines`
+                                    : `${group.items.length} line${group.items.length !== 1 ? "s" : ""}`}
                                 </div>
                               </td>
 
@@ -2849,6 +2896,11 @@ export default function RahulDashboard({
                               <td style={{ fontSize: "0.88rem", whiteSpace: "nowrap" }}>
                                 <div style={{ fontWeight: 800, color: "var(--warning, #b45309)" }}>
                                   ¥{formatTotalRmb(group.totalGoodsRmb)}
+                                  {group.isPartialCargoSlice && group.allCargoTotalRmb > group.totalGoodsRmb && (
+                                    <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--text-muted)" }}>
+                                      {" "}/ ¥{formatTotalRmb(group.allCargoTotalRmb)}
+                                    </span>
+                                  )}
                                 </div>
                                 <div style={{ fontSize: "0.68rem", color: "var(--text-muted)", fontWeight: 600 }}>
                                   Goods ({group.totalQty.toLocaleString()} pcs)
@@ -3022,7 +3074,7 @@ export default function RahulDashboard({
                                         gap: "4px"
                                       }}
                                     >
-                                      ⏳ Pending {isNitin ? "Packing" : "Mark"} ({group.items.length})
+                                      ⏳ Pending {isNitin ? "Packing" : "Mark"} ({group.isPartialCargoSlice ? `${group.items.length}/${group.allCargoTotalItems}` : group.items.length})
                                     </span>
                                   )
                                 ) : (
@@ -3314,14 +3366,18 @@ export default function RahulDashboard({
                                     fontSize: "0.72rem", 
                                     padding: "1px 7px", 
                                     borderRadius: "99px",
-                                    background: "rgba(56, 189, 248, 0.12)", 
-                                    color: "#38bdf8", 
-                                    border: "1px solid rgba(56, 189, 248, 0.25)", 
+                                    background: group.isPartialLotSlice ? "rgba(245, 158, 11, 0.14)" : "rgba(56, 189, 248, 0.12)", 
+                                    color: group.isPartialLotSlice ? "#f59e0b" : "#38bdf8", 
+                                    border: group.isPartialLotSlice ? "1px solid rgba(245, 158, 11, 0.35)" : "1px solid rgba(56, 189, 248, 0.25)", 
                                     fontWeight: 600
                                   }}
-                                  title={`${group.items.length} order items in this lot`}
+                                  title={group.isPartialLotSlice
+                                    ? `${group.items.length} shown of ${group.allLotTotalItems} total orders in this lot (${group.allCargoMarkedCount} marked, ${group.allCargoPendingCount} pending)`
+                                    : `${group.items.length} order items in this lot`}
                                 >
-                                  {group.items.length} order{group.items.length !== 1 ? "s" : ""}
+                                  {group.isPartialLotSlice
+                                    ? `${group.items.length}/${group.allLotTotalItems} orders`
+                                    : `${group.items.length} order${group.items.length !== 1 ? "s" : ""}`}
                                 </span>
                               </div>
                             </td>
@@ -3354,18 +3410,34 @@ export default function RahulDashboard({
                             </td>
 
                             {/* Total Qty */}
-                            <td style={{ fontWeight: 700 }}>
+                            <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
                               <div>{group.totalQty.toLocaleString()} Pcs</div>
-                              {group.totalCartons > 0 && (
-                                <div style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "1px" }}>
-                                  📦 {group.totalCartons.toLocaleString()} Ctns
+                              {(group.totalCartons > 0 || group.allLotTotalCartons > 0) && (
+                                <div
+                                  style={{ fontSize: "0.72rem", color: "#a855f7", fontWeight: 600, marginTop: "1px" }}
+                                  title={group.isPartialLotSlice && group.allLotTotalCartons > group.totalCartons ? `${group.totalCartons.toLocaleString()} of ${group.allLotTotalCartons.toLocaleString()} total cartons in this order lot` : undefined}
+                                >
+                                  📦 {group.isPartialLotSlice && group.allLotTotalCartons > group.totalCartons
+                                    ? `${group.totalCartons.toLocaleString()}/${group.allLotTotalCartons.toLocaleString()} Ctns`
+                                    : `${(group.totalCartons || group.allLotTotalCartons).toLocaleString()} Ctns`}
                                 </div>
                               )}
                             </td>
 
                             {/* Total RMB */}
-                            <td style={{ fontWeight: 800, color: "var(--warning, #b45309)", fontSize: "0.88rem" }}>
-                              {group.totalRmb > 0 ? `¥${formatTotalRmb(group.totalRmb)}` : "—"}
+                            <td style={{ fontWeight: 800, color: "var(--warning, #b45309)", fontSize: "0.88rem", whiteSpace: "nowrap" }}>
+                              {group.totalRmb > 0 ? (
+                                group.isPartialLotSlice && group.allLotTotalRmb > group.totalRmb ? (
+                                  <span title={`¥${formatTotalRmb(group.totalRmb)} of ¥${formatTotalRmb(group.allLotTotalRmb)} total RMB in this order lot`}>
+                                    ¥{formatTotalRmb(group.totalRmb)}
+                                    <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "var(--text-muted)" }}>
+                                      {" "}/ ¥{formatTotalRmb(group.allLotTotalRmb)}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  `¥${formatTotalRmb(group.totalRmb)}`
+                                )
+                              ) : "—"}
                             </td>
 
                             {/* Dominant Stage */}
@@ -3438,7 +3510,7 @@ export default function RahulDashboard({
                                       gap: "4px"
                                     }}
                                   >
-                                    ⏳ Pending {isNitin ? "Packing" : "Mark"} ({group.items.length})
+                                    ⏳ Pending {isNitin ? "Packing" : "Mark"} ({group.isPartialLotSlice ? `${group.items.length}/${group.allLotTotalItems}` : group.items.length})
                                   </span>
                                 )
                               ) : (
